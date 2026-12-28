@@ -4,6 +4,7 @@ from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[1]
 fixture = """<!doctype html><meta charset=utf-8><title>CHAT</title>
+<header style="text-align:right;height:48px"><button aria-label="Share">Share</button></header>
 <nav><a href="/g/g-p-123-business/project">Business</a></nav>
 <main><form><textarea id="prompt-textarea"></textarea>
 <input type=file multiple accept="image/*">
@@ -93,4 +94,32 @@ with sync_playwright() as pw:
     expect(panel.locator(".group")).to_contain_text("Finance")
     assert panel.evaluate("document.body.scrollWidth<=innerWidth")
     print("PASS search, alias, pin, manual space, 330px width")
+    new=chat('/')
+    new.click('#cq-extension-header')
+    # Use the original in-chat controls. Stop automatic dispatch until both items exist.
+    new.evaluate("f.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')")
+    for text in ['first','review me','remove me']:
+        new.fill('#cq-input',text)
+        new.click('#cq-add')
+    expect(new.locator('#cq-list > div')).to_have_count(3)
+    new.locator('#cq-list > div').last.locator('button').last.click()
+    expect(new.locator('#cq-list > div')).to_have_count(2)
+    new.evaluate("""() => {
+        f.querySelector('[data-testid=stop-button]').remove();
+        f.querySelector('button').addEventListener('click',()=>history.pushState({},'', '/c/Unrelated'),{once:true});
+    }""")
+    new.wait_for_function("sent.length===1",timeout=16000,polling=40)
+    expect(new.locator('#cq-recover')).to_be_visible()
+    new.wait_for_timeout(4500)
+    assert sent(new)==[['/','first',[]]],sent(new)
+    new.evaluate("history.pushState({},'', '/c/Confirmed')")
+    new.wait_for_timeout(1500)
+    new.on('dialog',lambda d:d.accept())
+    new.click('#cq-recover')
+    expect(new.locator('#cq-status')).to_contain_text('paused')
+    expect(new.locator('#cq-list')).to_contain_text('review me')
+    new.click('#cq-run')
+    new.wait_for_function("sent.length===2",timeout=12000,polling=50)
+    assert sent(new)==[['/','first',[]],['/c/Confirmed','review me',[]]],sent(new)
+    print("PASS original header, Add, remove, new-chat isolation, explicit recovery and Run Next")
     ctx.close()

@@ -1035,7 +1035,7 @@
     const busy = isGenerating();
     const issue = visibleIssue();
     if (issue) {
-      if (signal!==issue) {
+      if (signal!==issue || (state.queue.length && !state.queueBlocked)) {
         signal=issue;
         if (state.queue.length) state.queueBlocked=true;
         if(!busy){generationState="idle";state.activeQueueItemId=null;}
@@ -1141,6 +1141,7 @@
     if(!syncConversation() || state.activeQueueItemId || sending || isGenerating() || generationState==="working" || visibleIssue())return;
     if(state.queueBlocked && state.queue.length &&
        !confirm("Resume this chat? Check the first item was not sent already. Remove it if it was.")) return;
+    if(!state.queue.length)return;
     state.queueBlocked=false;state.activeQueueItemId=null;saveState();maybeRunQueue();
   }
   function newChatQueue(){

@@ -10,7 +10,28 @@ Prompt & Leave, ChatGPT Queue is a lightweight Chrome extension that adds a reli
 
 It is designed for people who keep several ChatGPT conversations running at once and do not want to babysit every response.
 
-## Screenshots
+## V2 side panel
+
+Use Chrome 116 or later. Let existing queues finish or copy unfinished prompts before upgrading. Disable the previous copy, load the new folder, then refresh every ChatGPT tab. Never run two copies at once. Queues belong to the tab and conversation. Closing tabs can lose pending work.
+
+- Click the toolbar icon to open the side panel. Click a title to focus its tab. Use **≡** for the original queue editor, **＋** to enqueue text or images without switching, and **⋯** to rename, pin, hide or group a chat.
+- Check the destination name, chat ID suffix and tab number before adding. Switching focus leaves this destination fixed. If the tab reloads or changes chat, cancel the stale draft and reselect. Copy your text before canceling.
+- Quick Queue needs a saved conversation. It accepts up to 10 images totaling 25 MB. If a confirmation is missing, check the destination before resubmitting.
+- Search by title, alias, space or ID. Drag a row into a space or edit its space name. Automatic project names depend on the visible project links and URL. Spaces are local labels. They do not move conversations in ChatGPT.
+- Switch between space, window and priority views. Pinned rows come first. History shows the last 100 observed transitions to done, paused or attention states in this browser session.
+- Alt/Option + Q opens the panel (toggle on supported Chrome versions). Alt/Option + 1, 2 and 3 cycle through attention, unread results and working tabs. Adjust collisions in `chrome://extensions/shortcuts`.
+
+### Queue recovery
+
+For uninterrupted batches, send the first message normally, then queue on the saved chat. Starting a batch on a blank page requires review once the URL changes. Only choose **Review remaining new-chat queue** after verifying where the first prompt landed. Check the preview and destination. Remaining items stay paused until **Run Next**.
+
+If a send was interrupted or the composer contains another draft, review the chat and attachments. Remove any item already sent before resuming. A click cannot guarantee server acceptance. The extension cannot undo a sent message. Status detection depends on the ChatGPT interface and may miss prompts for input.
+
+## Tests
+
+Run `node --test tests/queue.test.js` with Node 22+. For the Chromium fixture, install Python Playwright 1.55.0, run `python -m playwright install chromium`, then `python tests/dashboard.py`. The test loads this extension in an isolated profile and intercepts ChatGPT pages locally. It opens the panel document directly and does not exercise the browser toolbar, OS alerts or a real account.
+
+## Earlier screenshots
 
 ### Multi-tab dashboard
 
@@ -35,7 +56,7 @@ Configure completion notifications, background alerts, sound style, volume, repe
 - **Safe active-item locking** — the current queued item stays locked until its response is actually finished before the next item can run.
 - **Image support** — attach, paste, or drag and drop multiple images into queued prompts.
 - **Background execution** — continue working in other tabs while ChatGPT finishes.
-- **Multi-tab dashboard** — the extension popup shows open ChatGPT tabs, queue counts, and live status.
+- **Multi-tab dashboard** — the side panel shows open ChatGPT tabs, queue counts, and live status.
 - **Clear tab status** — compact symbols are added before the original chat title without replacing the title itself.
 - **Completion notifications** — notifications show queue progress, how many items remain, and when the whole queue is complete.
 - **Notification-to-tab routing** — click a completion notification to jump back to the correct ChatGPT tab, even when several queues are running.
@@ -86,7 +107,7 @@ The active queued item is locked while it is running. It is removed from the que
 The extension currently supports:
 
 - `https://chatgpt.com/*`
-- `https://chat.openai.com/*`
+
 
 ## Usage
 
@@ -135,10 +156,9 @@ The extension requests only the browser permissions needed for queue state, noti
 | --- | --- |
 | `storage` | Save extension settings |
 | `notifications` | Show completion notifications |
-| `tabs` | Track and focus ChatGPT tabs |
-| `unlimitedStorage` | Keep queued image data locally when needed |
+| `sidePanel` | Keep the dashboard open across tabs |
 | `offscreen` | Play completion sounds reliably in the background |
-| `chatgpt.com` / `chat.openai.com` | Add the queue UI and send queued prompts on ChatGPT pages |
+| `chatgpt.com` | Add the queue UI and send queued prompts on ChatGPT pages |
 
 ## Limitations
 
@@ -148,7 +168,7 @@ Chrome may also suspend or discard background tabs under heavy memory pressure. 
 
 ## Current version
 
-**v1.9.4**
+**v2.0.0**
 
 Current focus:
 
