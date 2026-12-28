@@ -1,0 +1,23 @@
+name: Dashboard regression
+on:
+  push:
+    branches: [v2-queue-dashboard]
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/queue.test.js
+      - run: pip install playwright==1.55.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/dashboard.py

@@ -1,0 +1,80 @@
+"""Run with Python Playwright and Chromium. All HTTPS requests are intercepted."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+fixture = """<!doctype html><meta charset=utf-8><title>CHAT</title>
+<nav><a href="/g/g-p-123-business/project">Business</a></nav>
+<main><form><textarea id="prompt-textarea"></textarea>
+<input type=file multiple accept="image/*">
+<button type=button data-testid="send-button">Send</button></form></main>
+<script>
+window.sent=[];
+const f=document.querySelector('form'), editor=f.querySelector('textarea'), photo=f.querySelector('input');
+photo.onchange=()=>{for(const file of photo.files){
+ const img=new Image(24,24); img.src=URL.createObjectURL(file); f.append(img);
+}};
+f.querySelector('button').onclick=()=>{
+ sent.push([location.pathname,editor.value,Array.from(photo.files,x=>x.name)]);
+ photo.value=''; f.querySelectorAll('img').forEach(i=>i.remove()); editor.value='';
+ const stop=document.createElement('button');stop.dataset.testid='stop-button';stop.textContent='Stop';f.append(stop);
+ setTimeout(()=>{stop.remove();let ans=document.createElement('p');ans.dataset.messageAuthorRole='assistant';
+ ans.textContent='Finished '+sent.length;document.querySelector('main').append(ans)},700);
+};
+</script>"""
+
+with sync_playwright() as pw:
+    ctx = pw.chromium.launch_persistent_context('', executable_path=pw.chromium.executable_path, ignore_default_args=['--disable-extensions'], headless=True,
+        args=['--no-sandbox','--disable-extensions-except='+str(root),'--load-extension='+str(root),
+              '--disable-background-timer-throttling','--disable-renderer-backgrounding'])
+    ctx.route('**/*',lambda r: r.fulfill(content_type='text/html',body=fixture.replace('CHAT',r.request.url.split('/')[-1] or 'New')) if r.request.url.startswith('https://chatgpt.com/') else (r.continue_() if r.request.url.startswith('chrome-extension:') else r.abort()))
+    ctx.set_default_timeout(7000)
+    sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
+    sw.evaluate('chrome.storage.sync.set({cqGlobalSettings:{notifyWhenFinished:false,playSound:false,loudSoundVersion:2}})')
+    def chat(path):
+        p=ctx.new_page()
+        p.goto('https://chatgpt.com'+path)
+        return p
+    a,b=chat('/c/Alpha'),chat('/g/g-p-123-business/c/Beta')
+    panel=ctx.new_page()
+    panel.on('pageerror',lambda err:print('ERROR',err))
+    panel.set_viewport_size({'width':330,'height':700})
+    panel.goto(sw.url.replace('background.js','popup.html'))
+    panel.wait_for_timeout(1300)
+    print(panel.locator('body').inner_text())
+    def draft(title,msg):
+        panel.locator('button[title^="Quick queue"]').filter(visible=True).first.wait_for()
+        panel.locator('button[title^="Quick queue"][title*="'+title+'"]').click()
+        panel.fill('#prompt',msg)
+    def submit(ok=True):
+        panel.click('#enqueue')
+        panel.wait_for_function("!document.querySelector('#enqueue').disabled && !!document.querySelector('#notice').textContent")
+        print(panel.inner_text('#notice'))
+        assert panel.locator('#quick').is_visible()!=ok
+        if not ok: panel.click('#cancel')
+    def sent(p): return p.evaluate('sent')
+    draft('Alpha','one')
+    b.bring_to_front()
+    submit()
+    draft('Alpha','two')
+    submit()
+    draft('Beta','picture')
+    panel.set_input_files('#photos',root/'icon16.png')
+    submit()
+    panel.screenshot(path='/tmp/dashboard.png')
+    a.wait_for_function('sent.length>=2',timeout=15000)
+    assert sent(a)==[['/c/Alpha','one',[]],['/c/Alpha','two',[]]],sent(a)
+    assert sent(b)==[['/g/g-p-123-business/c/Beta','picture',['icon16.png']]],sent(b)
+    print('PASS parallel FIFO, background focus change, image')
+    draft('Beta','stale')
+    b.reload()
+    panel.wait_for_timeout(1000)
+    submit(False)
+    draft('Beta','switch')
+    submit()
+    b.wait_for_function('editor.value==="switch"')
+    b.evaluate("history.pushState({},'', '/c/Other')")
+    b.wait_for_timeout(1500)
+    assert not sent(b)
+    print('PASS stale reload and route switch before click')
+    ctx.close()

@@ -2,14 +2,14 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Prompt & Leave, ChatGPT Queue</title>
+  <title>Prompt &amp; Leave</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header class="topbar">
     <img class="brand-icon" src="icon128.png" alt="">
     <div class="topbar-copy">
-      <h1 id="page-title">Prompt & Leave, ChatGPT Queue</h1>
+      <h1 id="page-title">Prompt &amp; Leave</h1>
       <div id="summary" class="summary-row"></div>
     </div>
     <div class="top-actions">
@@ -19,7 +19,33 @@
   </header>
 
   <main id="tabs-view">
+    <div class="tools">
+      <input id="find" type="search" placeholder="Find a chat or space" aria-label="Search chats">
+      <button id="new" title="New chat">＋ Chat</button>
+    </div>
+    <nav id="filters"></nav>
+    <div class="tools sub">
+      <select aria-label="Group chats" id="group"><option value="project">By space</option><option value="window">By window</option><option value="none">Priority</option></select>
+      <button id="space">＋ Space</button><label><input type="checkbox" id="idle"> Hide idle</label>
+    </div>
     <div id="tabs" class="tab-list"></div>
+    <output id="notice" role="status"></output>
+    <form id="quick" hidden>
+      <div class="tools"><strong>Quick Queue</strong><button id="cancel" type="button" aria-label="Cancel">×</button></div>
+      <div id="target"></div>
+      <textarea id="prompt" placeholder="Add to this chat’s queue…" rows="3"></textarea>
+      <input type="file" multiple accept="image/*" id="photos">
+      <button id="enqueue">Add to queue</button>
+    </form>
+    <dialog id="edit"><form method="dialog">
+      <strong id="editing"></strong>
+      <label>Display name<input id="alias" maxlength="80"></label>
+      <label>Space<input id="folder" list="spaces" maxlength="50" placeholder="Automatic"></label>
+      <datalist id="spaces"></datalist>
+      <label><input type="checkbox" id="pin"> Pin in space</label>
+      <label><input type="checkbox" id="hide"> Hide from list</label>
+      <div class="tools"><button value="cancel">Cancel</button><button value="save">Save</button></div>
+    </form></dialog>
   </main>
 
   <main id="settings-view" class="settings-view hidden">

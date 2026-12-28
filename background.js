@@ -50,7 +50,7 @@ async function getGlobalSettings() {
 async function setGlobalSettings(patch) {
   const next = { ...(await getGlobalSettings()), ...(patch || {}) };
   await chrome.storage.sync.set({ cqGlobalSettings: next });
-  const tabs = await chrome.tabs.query({ url: ["https://chatgpt.com/*", "https://chat.openai.com/*"] });
+  const tabs = await chrome.tabs.query({ url: ["https://chatgpt.com/*"] });
   await Promise.allSettled(tabs.map(tab => chrome.tabs.sendMessage(tab.id, { type: 'CQ_GLOBAL_SETTINGS_CHANGED', settings: next })));
   return next;
 }
@@ -138,18 +138,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab?.id ?? msg.tabId;
 
   if (msg.type === "CQ_STATUS" && tabId != null) {
-    tabState.set(tabId, {
-      tabId,
-      title: msg.title || sender.tab?.title || "ChatGPT",
-      url: sender.tab?.url || "",
-      queueCount: msg.queueCount || 0,
-      status: msg.status || "idle",
-      paused: !!msg.paused,
-      lastFinishedAt: Number(msg.lastFinishedAt || 0),
-      doneUnread: !!msg.doneUnread,
-      updatedAt: Date.now()
-    });
-    updateBadge();
+    const previous = tabState.get(tabId);
+    const now = Date.now();
+    const same = previous?.token === msg.token;
+    const row = {
+      tabId, title: msg.title, url: sender.tab.url, route: msg.route, token: msg.token,
+      project: msg.project, documentId: sender.documentId, queueCount: msg.queueCount,
+      status: msg.status, paused: msg.paused, doneUnread: msg.doneUnread,
+      lastFinishedAt: msg.lastFinishedAt, updatedAt: now,
+      startedAt: msg.status === "working" ? (same && previous.startedAt || now) : 0
+    };
+    tabState.set(tabId, row);
+    if (same && previous.status !== row.status && attentionStates.includes(row.status)) {
+      activity.unshift({title: row.title, status: row.status, time: now});
+      activity.length = Math.min(100, activity.length);
+    }
+    publish();
     sendResponse?.({ ok: true });
     return;
   }
@@ -213,22 +217,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "CQ_GET_TABS") {
-    chrome.tabs.query({ url: ["https://chatgpt.com/*", "https://chat.openai.com/*"] }, tabs => {
-      const rows = tabs.map(tab => {
-        const cached = tabState.get(tab.id) || {};
-        return {
-          tabId: tab.id,
-          title: cached.title || tab.title || "ChatGPT",
-          url: tab.url || "",
-          active: !!tab.active,
-          queueCount: cached.queueCount || 0,
-          status: cached.status || "unknown",
-          paused: !!cached.paused,
-          updatedAt: cached.updatedAt || 0
-        };
-      });
-      sendResponse({ ok: true, tabs: rows });
-    });
+    snapshot().then(sendResponse, () => sendResponse({ok:false}));
+    return true;
+  }
+
+  if (msg.type === "CQ_QUICK") {
+    if (sender.tab?.url?.startsWith("https:") || sender.url !== chrome.runtime.getURL("popup.html")) return;
+    enqueue(msg).then(sendResponse, () => sendResponse({ok:false,error:"Check destination queue before retrying"}));
     return true;
   }
 
@@ -315,10 +310,12 @@ chrome.notifications.onClosed.addListener(id => {
 });
 
 chrome.tabs.onActivated.addListener(activeInfo => {
+  invalidate();
   clearNotificationsForTab(activeInfo.tabId, true);
 });
 
 chrome.windows.onFocusChanged.addListener(windowId => {
+  invalidate();
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   chrome.tabs.query({ active: true, windowId }, tabs => {
     const tab = tabs[0];
@@ -328,15 +325,16 @@ chrome.windows.onFocusChanged.addListener(windowId => {
 
 chrome.tabs.onRemoved.addListener(tabId => {
   clearNotificationsForTab(tabId, false);
-  tabState.delete(tabId);
-  updateBadge();
+  forget(tabId);
 });
 
 async function updateBadge() {
   let total = 0;
   for (const s of tabState.values()) total += Number(s.queueCount || 0);
-  await chrome.action.setBadgeText({ text: total ? String(total) : "" });
-  await chrome.action.setBadgeBackgroundColor({ color: "#10a37f" });
+  const urgent = [...tabState.values()].filter(r => attentionStates.includes(r.status)).length;
+  const running = [...tabState.values()].filter(r => r.status === "working").length;
+  await chrome.action.setBadgeText({text: urgent ? "!"+urgent : String(running || total || "")});
+  await chrome.action.setBadgeBackgroundColor({ color: urgent ? "#cc6134" : "#10a37f" });
 }
 
 
@@ -378,3 +376,82 @@ async function playCompletionBeep(settings = {}) {
     console.warn("Prompt & Leave, ChatGPT Queue: completion beep failed", err);
   }
 }
+
+
+const attentionStates = ["error","retry","attention","done","paused"];
+let activity = [];
+const dirty = new Set();
+const ready = chrome.storage.session.get(["rows","activity"]).then(data => {
+  for (const row of data.rows || []) {
+    if (!dirty.has(row.tabId) && !tabState.has(row.tabId)) tabState.set(row.tabId, row);
+  }
+  activity = activity.concat(data.activity || []).slice(0,100);
+});
+
+function invalidate() {
+  chrome.runtime.sendMessage({type:"CQ_CHANGED"}).catch(()=>{});
+}
+let pending;
+function publish() {
+  clearTimeout(pending);
+  pending = setTimeout(async () => {
+    await ready;
+    await chrome.storage.session.set({rows:[...tabState.values()],activity});
+    invalidate();
+    updateBadge();
+  }, 60);
+}
+function forget(id) {
+  dirty.add(id);
+  if (tabState.delete(id)) publish();
+  else ready.then(publish);
+}
+chrome.tabs.onUpdated.addListener((id,change,tab) => {
+  if (!tabState.has(id) && !tab.url?.startsWith("https://chatgpt.com/")) return;
+  if (change.discarded || change.status === "loading" || change.url) {
+    forget(id);
+    chrome.tabs.sendMessage(id,{type:"CQ_PROBE"}).catch(()=>{});
+  }
+});
+
+
+async function snapshot() {
+  await ready;
+  const [tabs,win] = await Promise.all([chrome.tabs.query({url:"https://chatgpt.com/*"}),chrome.windows.getLastFocused()]);
+  return {ok:true,activity,tabs:tabs.map(tab=>{
+    const row=tabState.get(tab.id);
+    const valid=row && !tab.discarded && new URL(row.url).pathname===new URL(tab.url).pathname;
+    if(!valid && !tab.discarded) chrome.tabs.sendMessage(tab.id,{type:"CQ_PROBE"}).catch(()=>{});
+    return {...(valid ? row : {title:tab.title,status:"unknown",queueCount:0}),tabId:tab.id,
+      active:tab.active && tab.windowId===win.id,windowId:tab.windowId};
+  })};
+}
+async function enqueue(msg) {
+  await ready;
+  const r=tabState.get(msg.tabId);
+  const tab=await chrome.tabs.get(msg.tabId);
+  if (!r?.documentId || !r.token || r.token!==msg.token || r.route!==msg.route ||
+      !r.route.startsWith("conversation:") || tab.discarded || tab.status!=="complete" ||
+      tab.url!==r.url || tab.pendingUrl) return {ok:false,error:"Chat changed. Select it again."};
+  return chrome.tabs.sendMessage(r.tabId,{...msg,type:"CQ_ACCEPT"},{documentId:r.documentId});
+}
+chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:true});
+const openPanels=new Set();
+chrome.sidePanel.onOpened?.addListener(({windowId})=>openPanels.add(windowId));
+chrome.sidePanel.onClosed?.addListener(({windowId})=>openPanels.delete(windowId));
+chrome.commands.onCommand.addListener((name,tab)=>{
+  if(name==="panel"){
+    if(!tab)return;
+    const options={windowId:tab.windowId};
+    if(openPanels.has(tab.windowId) && chrome.sidePanel.close)
+      return chrome.sidePanel.close(options).catch(()=>openPanels.delete(tab.windowId));
+    return chrome.sidePanel.open(options);
+  }
+  snapshot().then(async ({tabs})=>{
+    const matches=tabs.filter(t=>name==="attention" ? ["error","retry","attention","paused"].includes(t.status) : t.status===name);
+    if(!matches.length)return;
+    const target=matches[(matches.findIndex(t=>t.active)+1)%matches.length];
+    await chrome.windows.update(target.windowId,{focused:true});
+    await chrome.tabs.update(target.tabId,{active:true});
+  }).catch(()=>{});
+});

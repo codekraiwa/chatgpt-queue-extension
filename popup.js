@@ -98,253 +98,206 @@ backBtn.onclick = () => {
   summaryEl.classList.remove("hidden");
   refreshBtn.classList.remove("hidden");
   settingsBtn.classList.remove("hidden");
-  pageTitle.textContent = "Prompt & Leave, ChatGPT Queue";
+  pageTitle.textContent = "Prompt & Leave";
 };
 
-function esc(s = "") {
-  return String(s).replace(/[&<>"']/g, c => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#039;"
-  }[c]));
+const el=id=>document.getElementById(id);
+const api=msg=>chrome.runtime.sendMessage(msg);
+const labels={error:'Error',retry:'Retry',attention:'Needs input',done:'Done',paused:'Paused',
+  working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Reload tab'};
+const rank=t=>Object.keys(labels).indexOf(t.status);
+const key=t=>t.route?.startsWith('conversation:')?t.route:'tab-'+t.tabId;
+let prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
+const pref=t=>prefs[key(t)]||{};
+const name=t=>pref(t).alias||t.title||'New chat';
+const group=t=>prefs.mode==='none'?'By priority':prefs.mode==='window'?'Window '+t.windowId:
+  pref(t).folder||t.project||'Unsorted';
+const quick=el('quick'), promptBox=el('prompt'), files=el('photos');
+const notify=text=>el('notice').textContent=text;
+function node(tag,text,cls=''){
+  const n=document.createElement(tag);
+  n.textContent=text;
+  n.className=cls;
+  return n;
 }
-
-function normalizedStatus(tab) {
-  if (["working","finishing","sending"].includes(tab.status)) return "working";
-  if (tab.doneUnread || tab.status === "done") return "done";
-  if (tab.queueCount > 0) return "queued";
-  return "idle";
+function button(label,title,action){
+  const b=node('button',label);
+  b.type='button';
+  b.title=title;
+  b.setAttribute('aria-label',title);
+  b.onclick=action;
+  return b;
 }
-
-function statusText(tab) {
-  const s = normalizedStatus(tab);
-  if (s === "working") {
-    if (tab.status === "sending") return "Sending";
-    if (tab.status === "finishing") return "Finishing";
-    return "Working";
+function save(patch){
+  Object.assign(prefs,patch);
+  chrome.storage.local.set({dashboard:prefs});
+  draw();
+}
+function settings(t){
+  const p=pref(t);
+  el('editing').textContent=t.title;
+  el('alias').value=p.alias||'';
+  el('folder').value=p.folder||'';
+  el('pin').checked=!!p.pin;
+  el('hide').checked=!!p.hide;
+  const dialog=el('edit');
+  dialog.returnValue='';
+  dialog.onclose=()=>{
+    if(dialog.returnValue!=='save')return;
+    const folder=el('folder').value.trim();
+    save({[key(t)]:{folder,alias:el('alias').value.trim(),pin:el('pin').checked,hide:el('hide').checked},
+      groups:[...new Set([...(prefs.groups||[]),folder].filter(Boolean))]});
+  };
+  dialog.showModal();
+}
+function reset(){
+  target=null;
+  quick.reset();
+  quick.hidden=true;
+}
+function compose(t){
+  if(target && t.token!==target.token && (promptBox.value||files.files.length)){
+    notify('Cancel the current draft before changing destination.');
+    return;
   }
-  if (s === "done") return "Done";
-  if (s === "paused") return "Paused";
-  if (s === "queued") return "Queued";
-  return "Idle";
+  target=t;
+  quick.hidden=false;
+  el('target').textContent=name(t)+' · '+t.route.slice(-8)+' · Tab '+t.tabId;
+  notify('');
+  promptBox.focus();
 }
-
-function statusIcon(tab) {
-  const s = normalizedStatus(tab);
-  if (s === "working") return "🔄";
-  if (s === "done") return "✅";
-  if (s === "paused") return "⏸";
-  if (s === "queued") return "📥";
-  return "😴";
+function readPhoto(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve({name:file.name,data:reader.result});
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
-
-function statusClass(tab) {
-  return `status-${normalizedStatus(tab)}`;
-}
-
-function formatLastFinished(ts) {
-  if (!ts) return "";
+quick.onsubmit=async e=>{
+  e.preventDefault();
+  const selected=target, images=[...files.files], text=promptBox.value.trim();
+  if(!selected || el('enqueue').disabled || (!text&&!images.length))return;
+  if(images.length>10 || images.some(f=>!f.type.startsWith('image/')) ||
+    images.reduce((n,f)=>n+f.size,0)>25*1024*1024)return notify('Up to 10 images, 25 MB total.');
+  for(const n of quick.elements)n.disabled=true;
   try {
-    const d = new Date(ts);
-    const now = new Date();
-    const sameDay =
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate();
-
-    const time = d.toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-
-    if (sameDay) return `Last done ${time}`;
-
-    const date = d.toLocaleDateString([], {
-      month: "short",
-      day: "numeric"
-    });
-
-    return `Last done ${date} ${time}`;
-  } catch {
-    return "";
+    const {token,route,tabId}=selected;
+    const response=await api({type:'CQ_QUICK',id:crypto.randomUUID(),tabId,token,route,text,
+      photos:await Promise.all(images.map(readPhoto))});
+    if(!response?.ok)return notify(response?.error||'Check the destination queue before retrying.');
+    reset();
+    notify((response.paused?'Added to paused queue · ':'Queued · ')+name(selected));
+  }catch{notify('Connection lost. Check destination queue before retrying.');}
+  finally{for(const n of quick.elements)n.disabled=false;}
+};
+el('cancel').onclick=()=>{reset();notify('');};
+el('new').onclick=()=>chrome.tabs.create({url:'https://chatgpt.com/'});
+el('space').onclick=()=>{
+  const value=window.prompt('New space name')?.trim().slice(0,50);
+  if(value)save({mode:'project',groups:[...new Set([...(prefs.groups||[]),value])]});
+};
+el('idle').onchange=e=>save({hideIdle:e.target.checked});
+el('group').onchange=e=>save({mode:e.target.value});
+el('find').oninput=()=>draw();
+function clock(ts){
+  const sec=Math.max(0,Math.floor((Date.now()-ts)/1000));
+  return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');
+}
+function row(t){
+  const card=node('div','','entry'+(t.active?' current':''));
+  card.dataset.state=t.status;
+  card.draggable=true;
+  card.ondragstart=e=>{drag=t;e.dataTransfer.setData('text/plain',name(t));};
+  card.ondragend=()=>{drag=null;};
+  const focus=button('',t.title+' · '+(t.route||'')+' · Tab '+t.tabId,()=>api({type:'CQ_FOCUS_TAB',tabId:t.tabId}));
+  focus.className='go';
+  const info=node('span',labels[t.status]||'Idle','detail');
+  if(t.startedAt){
+    const timer=node('time',' · '+clock(t.startedAt));
+    timer.dataset.start=t.startedAt;
+    info.append(timer);
+  }else if(t.status==='done'&&t.lastFinishedAt){
+    info.append(' · '+new Date(t.lastFinishedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   }
-}
-
-function sectionFor(tab) {
-  if (tab.active) return "current";
-  if (
-    tab.queueCount > 0 ||
-    ["working","finishing","sending","done"].includes(tab.status) ||
-    tab.doneUnread
-  ) return "active";
-  return "other";
-}
-
-function buildSummary(tabs) {
-  const working = tabs.filter(t => ["working","finishing","sending"].includes(t.status)).length;
-  const queued = tabs.reduce((sum, t) => sum + Number(t.queueCount || 0), 0);
-
-  summaryEl.innerHTML = `
-    <span class="summary-pill">${tabs.length} tab${tabs.length === 1 ? "" : "s"}</span>
-    ${working ? `<span class="summary-pill working">${working} working</span>` : ""}
-    ${queued ? `<span class="summary-pill queued">${queued} queued</span>` : ""}
-  `;
-}
-
-async function command(tabId, command) {
-  await chrome.runtime.sendMessage({
-    type: "CQ_COMMAND",
-    tabId,
-    command
-  });
-  setTimeout(load, 220);
-}
-
-async function focusTab(tabId) {
-  await chrome.runtime.sendMessage({
-    type: "CQ_FOCUS_TAB",
-    tabId
-  });
-}
-
-async function openTab(tabId) {
-  await focusTab(tabId);
-  window.close();
-}
-
-async function openQueuePanel(tabId) {
-  await chrome.runtime.sendMessage({
-    type: "CQ_COMMAND",
-    tabId,
-    command: "togglePanel"
-  });
-  await focusTab(tabId);
-  window.close();
-}
-
-function makeCard(tab) {
-  const card = document.createElement("article");
-  const status = normalizedStatus(tab);
-
-  card.className = [
-    "card",
-    tab.active ? "current" : "",
-    ["working","queued","done"].includes(status) ? "active-card" : "",
-  ].filter(Boolean).join(" ");
-
-  const queueMeta = tab.queueCount > 0
-    ? `<span class="queue-count">${tab.queueCount} queued</span>`
-    : "";
-
-  const lastDone = formatLastFinished(tab.lastFinishedAt);
-
-  card.innerHTML = `
-    <div class="card-head">
-      <div class="title" title="${esc(tab.title || "ChatGPT")}">
-        ${statusIcon(tab)} ${esc(tab.title || "ChatGPT")}
-      </div>
-      <div class="badges">
-        ${tab.active ? `<span class="badge current">Current</span>` : ""}
-      </div>
-    </div>
-
-    <div class="meta">
-      <span class="status-chip ${statusClass(tab)}">
-        <span class="status-dot"></span>
-        ${statusText(tab)}
-      </span>
-      ${queueMeta}
-      ${lastDone ? `<span class="last-done">${esc(lastDone)}</span>` : ""}
-    </div>
-
-    <div class="actions"></div>
-  `;
-
-  const actions = card.querySelector(".actions");
-
-  const openBtn = document.createElement("button");
-  openBtn.className = "action-button primary";
-  openBtn.textContent = "Open";
-  openBtn.onclick = () => openTab(tab.tabId);
-  actions.appendChild(openBtn);
-
-  const queueBtn = document.createElement("button");
-  queueBtn.className = "action-button";
-  queueBtn.textContent = "Queue";
-  queueBtn.onclick = () => openQueuePanel(tab.tabId);
-  actions.appendChild(queueBtn);
-
-  if (tab.queueCount > 0) {
-    const runBtn = document.createElement("button");
-    runBtn.className = "action-button run";
-    runBtn.textContent = "Run next";
-    runBtn.onclick = () => command(tab.tabId, "runNext");
-    actions.appendChild(runBtn);
+  if(t.queueCount)info.append(' · '+t.queueCount+' in queue');
+  focus.append(node('span',(pref(t).pin?'★ ':'')+name(t),'name'),info);
+  const add=button('＋','Quick queue · '+name(t),()=>compose(t));
+  if(!t.route?.startsWith('conversation:')){
+    add.disabled=true;add.title='Open a saved chat first';
   }
-
-
+  const open=button('≡','View queue · '+name(t),async()=>{
+    await api({type:'CQ_FOCUS_TAB',tabId:t.tabId});
+    await api({type:'CQ_COMMAND',tabId:t.tabId,command:'togglePanel'});
+  });
+  card.append(focus,add,open,button('⋯','Edit · '+name(t),()=>settings(t)));
   return card;
 }
-
-function addSection(title, tabs) {
-  if (!tabs.length) return;
-
-  const section = document.createElement("section");
-  section.className = "section";
-
-  const heading = document.createElement("div");
-  heading.className = "section-title";
-  heading.textContent = title;
-  section.appendChild(heading);
-
-  tabs.forEach(tab => section.appendChild(makeCard(tab)));
-  tabsEl.appendChild(section);
-}
-
-function sortTabs(tabs) {
-  const rank = t => {
-    let score = 0;
-    if (["working","finishing","sending"].includes(t.status)) score += 400;
-    if (t.queueCount > 0) score += 300 + Number(t.queueCount || 0);
-    if (t.doneUnread || t.status === "done") score += 200;
-    score += Math.min(Number(t.updatedAt || 0) / 1e13, 50);
-    return score;
-  };
-
-  return [...tabs].sort((a, b) => rank(b) - rank(a));
-}
-
-async function load() {
-  refreshBtn.disabled = true;
-  refreshBtn.textContent = "…";
-
-  try {
-    const res = await chrome.runtime.sendMessage({ type: "CQ_GET_TABS" });
-    const tabs = res?.tabs || [];
-
-    buildSummary(tabs);
-    tabsEl.innerHTML = "";
-
-    if (!tabs.length) {
-      tabsEl.innerHTML = `
-        <div class="empty">
-          <strong>No ChatGPT tabs found</strong>
-          Open ChatGPT, then refresh.
-        </div>
-      `;
-      return;
-    }
-
-    addSection("Current", tabs.filter(t => sectionFor(t) === "current"));
-    addSection("Active / Queued", sortTabs(tabs.filter(t => sectionFor(t) === "active")));
-    addSection("Other tabs", sortTabs(tabs.filter(t => sectionFor(t) === "other")));
-
-  } finally {
-    refreshBtn.disabled = false;
-    refreshBtn.textContent = "↻";
+function draw(){
+  el('idle').checked=!!prefs.hideIdle;
+  el('group').value=prefs.mode||'project';
+  const query=el('find').value.trim().toLowerCase();
+  const count=states=>tabs.filter(t=>states.includes(t.status)).length;
+  summaryEl.textContent=count(['error','retry','attention','paused'])+' need you · '+count(['done'])+' done · '+count(['working','sending'])+' running';
+  const rules={All:t=>true,Active:t=>!['idle','unknown'].includes(t.status),Done:t=>t.status==='done',
+    Pinned:t=>pref(t).pin,Hidden:t=>pref(t).hide,History:()=>false};
+  el('filters').replaceChildren(...Object.keys(rules).map(k=>{
+    const b=button(k,k,()=>{filter=k;draw();});
+    b.setAttribute('aria-pressed',k===filter);
+    return b;
+  }));
+  const scroll=tabsEl.scrollTop;
+  tabsEl.replaceChildren();
+  if(filter==='History'){
+    const matching=events.filter(e=>e.title.toLowerCase().includes(query));
+    tabsEl.append(node('p',matching.length+' recent · '+matching.filter(e=>e.status==='done').length+' done'));
+    matching.forEach(e=>tabsEl.append(node('p',new Date(e.time).toLocaleTimeString()+' · '+labels[e.status]+' · '+e.title)));
+    return;
   }
+  const groups=new Map();
+  const ordered=tabs.filter(t=>rules[filter](t) && (filter==='Hidden'||!pref(t).hide) &&
+    (!prefs.hideIdle||filter!=='All'||t.status!=='idle') &&
+    [name(t),t.title,group(t),t.route].join(' ').toLowerCase().includes(query))
+    .sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||rank(a)-rank(b)||b.updatedAt-a.updatedAt);
+  for(const t of ordered){
+    if(!groups.has(group(t)))groups.set(group(t),[]);
+    groups.get(group(t)).push(t);
+  }
+  const custom=prefs.groups||[];
+  if(filter==='All'&&!query&&el('group').value==='project')for(const g of custom)if(!groups.has(g))groups.set(g,[]);
+  el('spaces').replaceChildren(...[...new Set([...custom,...tabs.map(t=>t.project).filter(Boolean)])].map(g=>node('option',g)));
+  for(const [g,items] of groups){
+    const block=node('section','');
+    const folded=(prefs.folded||[]).includes(g)&&!query;
+    const head=button((folded?'▸  ':'▾  ')+g+'  ·  '+items.length,g,()=>{
+      save({folded:folded?(prefs.folded||[]).filter(x=>x!==g):[...(prefs.folded||[]),g]});
+    });
+    head.className='group';
+    block.append(head);
+    if(!items.length)block.append(button('Remove empty space',g,()=>save({groups:custom.filter(x=>x!==g)})));
+    if(el('group').value==='project'){
+      block.ondragover=e=>{if(drag)e.preventDefault();};
+      block.ondrop=e=>{
+        e.preventDefault();
+        if(drag)save({[key(drag)]:{...pref(drag),folder:g}});
+        drag=null;
+      };
+    }
+    if(!folded)items.forEach(t=>block.append(row(t)));
+    tabsEl.append(block);
+  }
+  if(!ordered.length)tabsEl.append(node('p',tabs.length?'No matching chats':'Open ChatGPT to start'));
+  tabsEl.scrollTop=scroll;
 }
-
+async function load(){
+  const id=++revision;
+  const [data,local]=await Promise.all([api({type:'CQ_GET_TABS'}),chrome.storage.local.get('dashboard')]);
+  if(id!==revision)return;
+  if(!data?.ok)return notify('Could not refresh. Try again.');
+  tabs=data.tabs;events=data.activity;prefs=local.dashboard||{};
+  draw();
+}
+chrome.runtime.onMessage.addListener(m=>{if(m.type==='CQ_CHANGED')load();});
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.dashboard)load();});
+setInterval(()=>document.querySelectorAll('time').forEach(t=>t.textContent=' · '+clock(+t.dataset.start)),1000);
 load();

@@ -27,6 +27,58 @@
   let ownerTabId = null;
   let conversationKey = conversationFromUrl();
   let routeEpoch = 0;
+  let routeToken = crypto.randomUUID(), signal = "", stableAfter = Date.now()+800;
+  const accepting = new Set();
+  function projectLabel() {
+    const path = location.pathname;
+    const side = [...document.querySelectorAll("nav a[href],aside a[href]")];
+    const link = side.find(a=>a.pathname===path || a.pathname==="/c/"+conversationKey.slice(13));
+    const project = path.match(/^\/g\/(g-p-[^/]+)/)?.[1] ||
+      link?.pathname.match(/^\/g\/(g-p-[^/]+)/)?.[1];
+    const anchor = project && side.find(a=>a.pathname==="/g/"+project+"/project");
+    return anchor?.textContent.trim().slice(0,70) || project?.replace(/^g-p-[a-f0-9]+-?/i,"").replaceAll("-"," ") || "";
+  }
+  function visibleIssue() {
+    const visible = q=>[...document.querySelectorAll(q)].some(n=>n.getClientRects().length);
+    if(visible('main [data-testid="conversation-turn-error"],main [data-testid="error-message"]'))return "error";
+    if(visible('main button[data-testid="retry-button"],main button[aria-label="Retry"]'))return "retry";
+    if(visible('main [data-testid="approval-request"],main button[data-testid="approve-button"],[role="dialog"] button[data-testid="confirm-button"]'))return "attention";
+    return "";
+  }
+  function composerText(el) {
+    return (el?.value ?? el?.innerText ?? "").replace(/\r/g,"").trim();
+  }
+  function matchesTarget(m) {
+    return syncConversation() && ownerTabId === m.tabId && routeToken === m.token &&
+      m.route === conversationKey && conversationKey.startsWith("conversation:");
+  }
+  async function acceptQuick(m) {
+    if (!matchesTarget(m) || !m.id || accepting.has(m.id) || state.queue.some(q=>q.id===m.id))
+      throw Error("Destination changed or duplicate. Check queue.");
+    const photos = m.photos || [];
+    if(photos.length>CFG.maxImagesPerItem || (!photos.length && !m.text.trim())) throw Error("Invalid prompt");
+    accepting.add(m.id);
+    const images=[];
+    try {
+      for(const f of photos) {
+        if (!/^data:image\/[^;,]+;base64,/.test(f.data)) throw Error("Invalid image");
+        const blob=await (await fetch(f.data)).blob();
+        const meta={id:makeId("img"),name:f.name,type:blob.type,size:blob.size};
+        await dbPut({...meta,blob});
+        images.push(meta);
+      }
+      if(!matchesTarget(m)) throw Error("Destination changed. Nothing queued.");
+      const item={id:m.id,text:m.text.trim(),images,addedAt:Date.now()};
+      state.queue.push(item);
+      try {persistState();} catch(err){state.queue.pop();throw err;}
+    } catch(e) {
+      await Promise.allSettled(images.map(img=>dbDelete(img.id)));
+      throw e;
+    } finally {accepting.delete(m.id);}
+    saveState();
+    maybeRunQueue();
+    return {ok:true,paused:state.queueBlocked};
+  }
   let settings = loadSettings();
   let dbPromise = null;
   let panel = null, input = null, listEl = null, statusEl = null, draftEl = null, filePicker = null, headerButton = null;
@@ -40,7 +92,7 @@
   let batchActive = false;
   let batchCompleted = 0;
   let awaitingFinalResponse = false;
-  let composerObserver = null;
+  let composerObserver = null, observedComposer = null;
   let lastKnownTitle = document.title;
 
   function defaults() { return { queue: [], queueBlocked: false, lastFinishedAt: 0, doneUnread: false, activeQueueItemId: null }; }
@@ -48,8 +100,8 @@
 
   function conversationFromUrl() {
     // ChatGPT's SPA can navigate between conversations without reloading.
-    const path = decodeURIComponent(location.pathname || "/");
-    const match = path.match(/(?:^|\/)c\/([a-zA-Z0-9_-]+)(?:\/|$)/);
+    const path = location.pathname || "/";
+    const match = path.match(/^\/(?:g\/[^/]+\/)?c\/([a-zA-Z0-9_-]+)\/?$/);
     if (match) return `conversation:${match[1]}`;
     // A new/unsaved chat has no conversation id yet.
     if (path === "/" || path === "/chat" || path === "/chat/") return "new-chat";
@@ -90,20 +142,22 @@
     if (next === conversationKey) return true;
 
     const previous = conversationKey;
-    const oldKey = scopedStateKey(previous);
-    const newKey = scopedStateKey(next);
-    const generatedNewChat = previous === "new-chat" &&
-      next.startsWith("conversation:") &&
-      !!state.activeQueueItemId &&
-      (submittingQueuedPrompt || (lastSentAt > 0 && Date.now() - lastSentAt < 5000));
-
-    if (generatedNewChat && !sessionStorage.getItem(newKey)) {
-      // The first queued prompt created a ChatGPT conversation. The queue
-      // follows that new conversation, but NEVER follows an unrelated route.
-      sessionStorage.setItem(newKey, JSON.stringify(state));
-      sessionStorage.removeItem(oldKey);
-      conversationKey = next;
-    } else {
+    // A route change alone cannot prove which conversation a first send created.
+    {
+      if (state.queue.length) state.queueBlocked = true;
+      if (previous === "new-chat" && state.activeQueueItemId && state.clicked === state.activeQueueItemId) {
+        // Keep the remainder separate from the next blank chat.
+        const [first,...remaining]=state.queue;
+        if(remaining.length) {
+          sessionStorage.setItem(scopedStateKey("pending:"+first.id), JSON.stringify(state));
+        } else {
+          for(const image of first.images||[])dbDelete(image.id).catch(()=>{});
+        }
+        state=defaults();
+      }
+      signal = "";
+      routeToken = crypto.randomUUID();
+      stableAfter = Date.now()+1200;
       // A user changed conversations. Freeze any in-flight queue for the old
       // conversation, and load only the queue assigned to the new route.
       if (state.activeQueueItemId || sending) {
@@ -112,6 +166,7 @@
       }
       persistState();
       conversationKey = next;
+      nativeChatTitle = stripQueueTitle(document.title);
       routeEpoch++;
       state = loadState();
       ensureSafeRestoredState();
@@ -125,9 +180,11 @@
       generationEndedAt = 0;
       completionSignature = "";
       // Do not carry any unsubmitted image draft into another conversation.
+      for(const image of draftImages)dbDelete(image.id).catch(()=>{});
       draftImages = [];
       if (input) input.value = "";
       renderDraft();
+      if(newChatQueue()?.queue.length>1) showPanel();
     }
 
     render();
@@ -150,7 +207,7 @@
   }
 
   async function restoreLegacyQueue() {
-    if (!syncConversation()) return;
+    if (!syncConversation() || state.activeQueueItemId || sending) return;
     const old = JSON.parse(localStorage.getItem(LEGACY_STATE_KEY) || "{}");
     const items = Array.isArray(old.queue) ? old.queue : [];
     if (!items.length) { render(); return; }
@@ -637,7 +694,7 @@
     // Never fall back to the extension's own queue textarea. If ChatGPT
     // changes its composer markup, failing safely is better than overwriting
     // whatever the user is currently typing in Prompt Queue.
-    return [...document.querySelectorAll("textarea")].find(el => !isQueueUiElement(el)) || null;
+    return null;
   }
 
   function captureQueueEditorFocus() {
@@ -699,7 +756,9 @@
     return `${text.length}:${childCount}:${tail}`;
   }
   function currentStatus() {
+    if (signal) return signal;
     if (sending) return "sending";
+    if (state.queueBlocked && state.queue.length) return "paused";
     if (generationState === "working") return "working";
     if (state.queue.length) return "queued";
     if (state.doneUnread) return "done";
@@ -708,7 +767,7 @@
   function reportStatus() {
     if (!queueReady) return;
     try {
-      chrome.runtime.sendMessage({ type:"CQ_STATUS", title:chatLabel(), queueCount:state.queue.length, status:currentStatus(), paused:false, lastFinishedAt:state.lastFinishedAt||0, doneUnread:!!state.doneUnread });
+      chrome.runtime.sendMessage({ type:"CQ_STATUS", title:chatLabel(), queueCount:state.queue.length, status:currentStatus(), token:routeToken,route:conversationKey,project:projectLabel(),paused:!!state.queueBlocked, lastFinishedAt:state.lastFinishedAt||0, doneUnread:!!state.doneUnread });
     } catch {}
   }
   function notify(title, message, force=false) {
@@ -762,7 +821,7 @@
     nodes.forEach(node => { if (node.offsetParent !== null) set.add(node.tagName === "IMG" ? node.src : node); });
     return set.size;
   }
-  async function uploadImages(records) {
+  async function uploadImages(records, assertRoute) {
     if (!records.length) return;
     const fileInput = getFileInput(); if (!fileInput) throw new Error("ChatGPT image input not found");
     const before = attachmentCount(), dt = new DataTransfer();
@@ -772,6 +831,7 @@
     fileInput.dispatchEvent(new Event("change",{bubbles:true}));
     const expected = before + records.length, start = Date.now();
     while (Date.now() - start < CFG.uploadTimeoutMs) {
+      assertRoute();
       if (attachmentCount() >= expected) { await sleep(CFG.uploadSettleMs); return; }
       await sleep(400);
     }
@@ -782,8 +842,12 @@
     if (sending || !syncConversation()) return false;
     const epoch = routeEpoch;
     const expectedState = state;
+    const startPath=location.pathname;
+    const editor = getComposer();
     const assertRoute = () => {
-      if (!sameRoute(epoch) || state !== expectedState)
+      if (!sameRoute(epoch) || location.pathname!==startPath || state !== expectedState || state.activeQueueItemId !== item.id ||
+          state.queue[0] !== item || !editor || editor !== getComposer() || !editor.isConnected ||
+          isGenerating() || visibleIssue() || state.queueBlocked || !chrome.runtime.id)
         throw new Error("Queue canceled: ChatGPT conversation changed before sending.");
     };
     const focusSnapshot = captureQueueEditorFocus();
@@ -794,12 +858,15 @@
         assertRoute();
         const r = await dbGet(meta.id); assertRoute(); if (!r) throw new Error(`Missing image: ${meta.name}`); records.push(r);
       }
+      assertRoute();
+      if (composerText(editor) || attachmentCount()) throw Error("Review existing composer draft first.");
       if (records.length) {
-        await uploadImages(records);
+        await uploadImages(records, assertRoute);
         assertRoute();
         restoreQueueEditorFocus(focusSnapshot);
       }
       assertRoute();
+      if(composerText(editor)) throw Error("Draft changed");
       if (item.text?.trim()) setComposerText(item.text, focusSnapshot);
       await sleep(500);
       assertRoute();
@@ -813,16 +880,32 @@
       }
       assertRoute();
       if (!send || send.disabled) throw new Error("ChatGPT Send button unavailable");
+      if (composerText(editor)!==(item.text||"").replace(/\r/g,"").trim() ||
+          (records.length ? attachmentCount()<records.length : attachmentCount()>0) ||
+          send!==getSendButton() || !send.isConnected || !send.getClientRects().length ||
+          (editor.closest("form") && !editor.closest("form").contains(send)))
+        throw Error("Review draft and attachments before continuing.");
+      assertRoute();
+      state.clicked=item.id;
+      persistState();
       submittingQueuedPrompt = true;
       try { send.click(); }
       finally { submittingQueuedPrompt = false; }
       restoreQueueEditorFocus(focusSnapshot);
       queueMicrotask(() => restoreQueueEditorFocus(focusSnapshot));
       setTimeout(() => restoreQueueEditorFocus(focusSnapshot), 60);
+      if(!sameRoute(epoch)) return false;
       lastSentAt = Date.now();
+      setTimeout(()=>{
+        if (sameRoute(epoch) && state.activeQueueItemId===item.id && generationState==="idle") {
+          state.activeQueueItemId=null;
+          state.queueBlocked=true;
+          saveState();
+        }
+      },30000);
       return true;
     } catch (err) {
-      if (sameRoute(epoch) && state === expectedState) {
+      if (sameRoute(epoch) && state === expectedState && state.queue[0]===item) {
         state.queueBlocked = true;
         saveState();
         notify(`Queue stopped — ${chatLabel()}`, err.message || "Queue send failed", true);
@@ -840,6 +923,8 @@
 
   async function maybeRunQueue() {
     if (!syncConversation()) return;
+    if (conversationKey.startsWith("page:")) return;
+    if (Date.now()<stableAfter || document.readyState!=="complete" || visibleIssue() || signal) return;
     if (state.queueBlocked || sending || !state.queue.length) return;
     if (state.activeQueueItemId) return;
     if (generationState === "working" || isGenerating()) return;
@@ -942,6 +1027,18 @@
   function updateGenerationState() {
     if (!syncConversation()) return;
     const busy = isGenerating();
+    const issue = visibleIssue();
+    if (issue) {
+      if (signal!==issue) {
+        signal=issue;
+        if (state.queue.length) state.queueBlocked=true;
+        if(!busy){generationState="idle";state.activeQueueItemId=null;}
+        saveState();
+      }
+      return;
+    }
+    if(signal){signal="";reportStatus();}
+
 
     if (busy) {
       generationEndedAt = 0;
@@ -979,7 +1076,11 @@
       generationState = "idle";
       generationEndedAt = 0;
       completionSignature = "";
-      onResponseFinished();
+      if (state.queueBlocked || (state.activeQueueItemId && state.clicked!==state.activeQueueItemId)) {
+        state.activeQueueItemId=null;
+        state.queueBlocked=!!state.queue.length;
+        saveState();
+      } else onResponseFinished();
       renderBrowserTabTitle();
       renderStatusFavicon();
       reportStatus();
@@ -988,6 +1089,7 @@
 
   function attachComposerObserver() {
     composerObserver?.disconnect();
+    observedComposer=getComposer();
     const composer = getComposer(); if (!composer) return;
     const root = composer.closest("form") || composer.parentElement?.parentElement?.parentElement || composer.parentElement; if (!root) return;
     composerObserver = new MutationObserver(() => {
@@ -1009,7 +1111,7 @@
       renderStatusFavicon();
       reportStatus();
     }
-    if (!composerObserver || !getComposer()) attachComposerObserver();
+    if (!composerObserver || observedComposer!==getComposer()) attachComposerObserver();
   }, CFG.fallbackCheckMs);
 
   function buttonCss(primary=false) {
@@ -1029,6 +1131,24 @@
     panel.querySelectorAll("[data-setting]").forEach(row=>{const on=!!settings[row.dataset.setting],sw=row.querySelector(".cq-switch"),knob=row.querySelector(".cq-knob");sw.style.background=on?"#10a37f":"#333";sw.style.border=`1px solid ${on?"#10a37f":"#555"}`;knob.style.left=on?"19px":"3px";});
   }
 
+  function resumeQueue(){
+    if(!syncConversation() || state.activeQueueItemId || sending || isGenerating() || generationState==="working" || visibleIssue())return;
+    if(state.queueBlocked && state.queue.length &&
+       !confirm("Resume this chat? Check the first item was not sent already. Remove it if it was.")) return;
+    state.queueBlocked=false;state.activeQueueItemId=null;saveState();maybeRunQueue();
+  }
+  function newChatQueue(){
+    if(!queueReady || !conversationKey.startsWith("conversation:"))return null;
+    for(let i=0;i<sessionStorage.length;i++){
+      const key=sessionStorage.key(i);
+      if(!key?.startsWith(scopedStateKey("pending:")))continue;
+      try {
+        const saved=JSON.parse(sessionStorage.getItem(key));
+        if(saved?.queue?.length>1)return {...saved,key};
+      }catch{}
+    }
+    return null;
+  }
   function createPanel() {
     if (panel) return;
     panel=document.createElement("div"); panel.id="cq-extension-panel";
@@ -1041,6 +1161,7 @@
       <div id="cq-draft" style="display:flex;flex-wrap:wrap;gap:7px;margin-top:8px"></div>
       <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px"><button id="cq-add" style="${buttonCss(true)}">Add</button><button id="cq-clear" style="${buttonCss()}">Clear</button><button id="cq-run" style="${buttonCss()}">Run Next</button></div>
       <div id="cq-status" style="margin-top:11px;color:#aaa;font-size:12px"></div>
+      <button id="cq-recover" style="${buttonCss()};display:none">Review remaining new-chat queue</button>
       <button id="cq-restore-legacy" style="${buttonCss()};display:none;margin-top:7px">Recover old queue (manual)</button>
       <div id="cq-list" style="margin-top:9px;max-height:220px;overflow:auto"></div>
       <div style="margin-top:13px;padding-top:12px;border-top:1px solid #333"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px"><strong>Notifications</strong><button id="cq-test" style="${buttonCss()}">Test</button></div><div id="cq-settings"></div></div>`;
@@ -1050,7 +1171,20 @@
     panel.querySelector("#cq-close").onclick=hidePanel;
     panel.querySelector("#cq-add").onclick=addDraftToQueue;
     panel.querySelector("#cq-clear").onclick=clearQueue;
-    panel.querySelector("#cq-run").onclick=()=>{if(!syncConversation())return;state.queueBlocked=false;generationState="idle";lastSentAt=0;saveState();maybeRunQueue();};
+    panel.querySelector("#cq-run").onclick=()=>{if(!syncConversation())return;resumeQueue();};
+    panel.querySelector("#cq-recover").onclick=()=>{
+      const epoch=routeEpoch;
+      if(!syncConversation() || epoch!==routeEpoch || state.queue.length || sending)return;
+      const saved=newChatQueue();
+      if(!saved || !confirm("Check first prompt was sent here: "+saved.queue[0].text.slice(0,120)+"\nRestore remaining "+(saved.queue.length-1)+" items PAUSED to "+chatLabel()+" ("+location.pathname+")?"))return;
+      if(!sameRoute(epoch))return;
+      state.queue=saved.queue.slice(1);
+      state.queueBlocked=true;
+      persistState();
+      sessionStorage.removeItem(saved.key);
+      for(const img of saved.queue[0].images||[])dbDelete(img.id).catch(()=>{});
+      saveState();
+    };
     panel.querySelector("#cq-restore-legacy").onclick=restoreLegacyQueue;
     panel.querySelector("#cq-test").onclick=()=>notify(`ChatGPT test — ${chatLabel()}`,"Notifications are working.",true);
     const drop=panel.querySelector("#cq-drop"); drop.onclick=()=>filePicker.click();
@@ -1069,7 +1203,7 @@
       if(f.size>CFG.maxImageSizeMB*1024*1024){alert(`${f.name} is larger than ${CFG.maxImageSizeMB} MB.`);continue;}
       const id=makeId("img"), rec={id,name:f.name||`image-${Date.now()}.png`,type:f.type||"image/png",size:f.size,blob:f};
       await dbPut(rec);
-      if (!sameRoute(epoch)) return;
+      if (!sameRoute(epoch)) {await dbDelete(id);return;}
       draftImages.push({id:rec.id,name:rec.name,type:rec.type,size:rec.size});
     }
     if (sameRoute(epoch)) renderDraft();
@@ -1085,10 +1219,11 @@
   async function addDraftToQueue(){
     if (!syncConversation()) return;
     const text=input.value.trim();if(!text&&!draftImages.length)return;
-    state.queue.push({id:makeId("q"),text,images:draftImages.map(x=>({...x})),addedAt:Date.now()});input.value="";draftImages=[];state.queueBlocked=false;saveState();renderDraft();if(generationState==="idle")maybeRunQueue();
+    state.queue.push({id:makeId("q"),text,images:draftImages.map(x=>({...x})),addedAt:Date.now()});input.value="";draftImages=[];saveState();renderDraft();if(generationState==="idle")maybeRunQueue();
   }
   async function clearQueue(){
     if (!syncConversation()) return;
+    state.clicked=null;
     const oldItems = state.queue;
     // Clear synchronously so an async IndexedDB deletion cannot affect a
     // different conversation when the user switches routes.
@@ -1098,7 +1233,7 @@
   async function removeQueueItem(index){
     if(!syncConversation())return;
     const item=state.queue[index];if(!item||item.id===state.activeQueueItemId)return;
-    state.queue.splice(index,1);saveState();
+    state.queue.splice(index,1);if(!state.queue.length)state.queueBlocked=false;saveState();
     for(const img of item.images||[])try{await dbDelete(img.id);}catch{}
   }
   function moveQueueItem(index,dir){if(!syncConversation())return;const target=index+dir;if(target<0||target>=state.queue.length)return;const current=state.queue[index],other=state.queue[target];if(current?.id===state.activeQueueItemId||other?.id===state.activeQueueItemId)return;[state.queue[index],state.queue[target]]=[state.queue[target],state.queue[index]];saveState();}
@@ -1108,6 +1243,7 @@
     statusEl.textContent = queueReady
       ? `${currentStatus()} · ${state.queue.length} queued${state.queueBlocked ? " · stopped (Run Next to resume)" : ""}`
       : "Verifying tab identity… Queue execution disabled until ready";
+    panel.querySelector("#cq-recover").style.display = !state.queue.length && newChatQueue()?.queue.length>1 ? "block" : "none";
     const recovery = panel.querySelector("#cq-restore-legacy");
     if (recovery) recovery.style.display = legacyQueueCount() ? "inline-block" : "none";
     listEl.innerHTML="";
@@ -1263,6 +1399,7 @@
     },150);
   }
 
+  window.navigation?.addEventListener("currententrychange",cqHandleRouteChange);
   window.addEventListener("popstate",cqHandleRouteChange);
   window.addEventListener("hashchange",cqHandleRouteChange);
 
@@ -1289,11 +1426,16 @@
       sendResponse?.({ok:true});
       return;
     }
+    if(msg.type==="CQ_PROBE"){if(syncConversation())reportStatus();return;}
+    if(msg.type==="CQ_ACCEPT"){
+      acceptQuick(msg).then(sendResponse,e=>sendResponse({ok:false,error:e.message}));
+      return true;
+    }
     if(msg.type!=="CQ_COMMAND")return;
     if(msg.command==="togglePanel"){togglePanel();sendResponse({ok:true});}
     else if(msg.command==="runNext"){
       if (!syncConversation()) { sendResponse({ok:false,error:"Tab identity not ready"}); return; }
-      state.queueBlocked=false;generationState="idle";lastSentAt=0;saveState();maybeRunQueue();sendResponse({ok:true});
+      resumeQueue();sendResponse({ok:true});
     }
     else if(msg.command==="ackDone"){markDoneSeen();sendResponse({ok:true});}
   });
@@ -1307,3 +1449,4 @@
     identifyTab();
   });
 })();
+

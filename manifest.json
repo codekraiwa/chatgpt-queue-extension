@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Prompt & Leave, ChatGPT Queue",
-  "version": "1.9.6",
+  "version": "2.0.0",
   "description": "Prompt & Leave queues ChatGPT prompts in strict FIFO order, tracks multiple tabs, and alerts you when work is done.",
   "permissions": [
     "storage",
     "notifications",
-    "offscreen"
+    "offscreen",
+    "sidePanel"
   ],
   "host_permissions": [
     "https://chatgpt.com/*"
@@ -16,7 +17,6 @@
   },
   "action": {
     "default_title": "Prompt & Leave, ChatGPT Queue",
-    "default_popup": "popup.html",
     "default_icon": {
       "16": "icon16.png",
       "32": "icon32.png",
@@ -40,5 +40,35 @@
     "32": "icon32.png",
     "48": "icon48.png",
     "128": "icon128.png"
+  },
+  "minimum_chrome_version": "116",
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "commands": {
+    "panel": {
+      "suggested_key": {
+        "default": "Alt+Q"
+      },
+      "description": "Toggle dashboard"
+    },
+    "attention": {
+      "suggested_key": {
+        "default": "Alt+1"
+      },
+      "description": "Next chat needing input"
+    },
+    "done": {
+      "suggested_key": {
+        "default": "Alt+2"
+      },
+      "description": "Next unread result"
+    },
+    "working": {
+      "suggested_key": {
+        "default": "Alt+3"
+      },
+      "description": "Next working chat"
+    }
   }
 }
