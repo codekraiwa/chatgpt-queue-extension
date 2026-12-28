@@ -302,11 +302,15 @@ function draw(){
   if(!ordered.length)tabsEl.append(node('p',tabs.length?'No matching chats':'Open ChatGPT to start'));
   tabsEl.scrollTop=scroll;
 }
+let lastSnapshot;
 async function load(){
   const id=++revision;
   const [data,local]=await Promise.all([api({type:'CQ_GET_TABS'}),chrome.storage.local.get('dashboard')]);
   if(id!==revision)return;
   if(!data?.ok)return notify('Could not refresh. Try again.');
+  const snapshot=JSON.stringify([data,local.dashboard],(k,v)=>k==='updatedAt'?undefined:v);
+  if(snapshot===lastSnapshot)return;
+  lastSnapshot=snapshot;
   tabs=data.tabs;events=data.activity;prefs=local.dashboard||{};
   draw();
 }

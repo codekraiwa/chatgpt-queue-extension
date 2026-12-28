@@ -129,9 +129,9 @@
   function ensureSafeRestoredState() {
     // After an extension reload an in-flight send cannot be confirmed.
     // Stop instead of risking duplicate submissions.
-    if (state.activeQueueItemId) {
+    if (state.activeQueueItemId || (state.queueBlocked && !state.queue.length)) {
       state.activeQueueItemId = null;
-      state.queueBlocked = true;
+      state.queueBlocked = state.queue.length > 0;
       persistState();
     }
   }
@@ -161,7 +161,7 @@
       // A user changed conversations. Freeze any in-flight queue for the old
       // conversation, and load only the queue assigned to the new route.
       if (state.activeQueueItemId || sending) {
-        state.queueBlocked = true;
+        state.queueBlocked = state.queue.length > 0;
         state.activeQueueItemId = null;
       }
       persistState();

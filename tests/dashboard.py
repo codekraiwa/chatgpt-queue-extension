@@ -57,6 +57,7 @@ with sync_playwright() as pw:
     def sent(p): return p.evaluate('sent')
     draft('Alpha','one')
     b.bring_to_front()
+    panel.bring_to_front()
     submit()
     draft('Alpha','two')
     submit()
@@ -69,15 +70,22 @@ with sync_playwright() as pw:
     assert sent(a)==[['/c/Alpha','one',[]],['/c/Alpha','two',[]]],sent(a)
     assert sent(b)==[['/g/g-p-123-business/c/Beta','picture',['icon16.png']]],sent(b)
     print('PASS parallel FIFO, background focus change, image')
+    for page in (a,b):
+        page.wait_for_function("""Object.entries(sessionStorage).some(([k,v])=>
+            k.startsWith('cq_extension_state_v2_tab_') && JSON.parse(v).queue.length===0)""",
+            timeout=18000,polling=100)
     expect(panel.locator('.entry[data-state=working]')).to_have_count(0,timeout=11000)
     draft('Beta','stale')
     b.reload()
     panel.wait_for_timeout(1000)
     submit(False)
+    panel.bring_to_front()
+    b.evaluate("""editor.addEventListener('input',()=>{
+        if(editor.value==='switch')setTimeout(()=>history.pushState({},'', '/c/Other'),50)
+    })""")
     draft('Beta','switch')
     submit()
-    b.wait_for_function('editor.value==="switch"',polling=30)
-    b.evaluate("history.pushState({},'', '/c/Other')")
+    b.wait_for_function("location.pathname==='/c/Other'",polling=50)
     b.wait_for_timeout(1500)
     assert not sent(b)
     print('PASS stale reload and route switch before click')

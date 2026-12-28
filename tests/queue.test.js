@@ -9,7 +9,7 @@ function tab(id=1,path="/c/a",store=new Map()){
   let now=100000, busy=false, issue="", count=0;
   const editor={value:"",isConnected:true,closest:()=>null};
   const send={isConnected:true,getClientRects:()=>[1],click(){
-    sent.push([location.pathname,editor.value,count]);editor.value="";count=0;
+    sent.push([location.pathname,editor.value,count]);editor.value="";count=0;editor.afterClick?.();
   }};
   const env={
     crypto,location,console,Date:{now:()=>now},document:{title:"Chat",readyState:"complete",addEventListener(){}},
@@ -115,4 +115,12 @@ test("error, retry and approval require review",async()=>{
 test("unconfirmed send timeout does not repeat",async()=>{
   const t=tab();t.api.add("once");await t.run();await t.wait(30000);
   await t.api.maybeRunQueue();assert.equal(t.api.currentStatus(),"paused");assert.equal(t.sent.length,1);
+});
+test("synchronous navigation inside click leaves the next blank chat usable",async()=>{
+  const t=tab(1,"/");t.api.add("first");t.api.add("private");
+  t.editor.afterClick=()=>t.nav("/c/generated");
+  await t.run();t.nav("/");t.advance(2000);
+  assert.equal(t.api.state.queueBlocked,false);
+  t.editor.afterClick=null;t.api.add("another");await t.run();
+  assert.deepEqual(t.sent,[["/","first",0],["/","another",0]]);
 });
