@@ -156,13 +156,15 @@ function reset(){
   quick.hidden=true;
 }
 function compose(t){
+  if(el('enqueue').disabled)return;
   if(target && t.token!==target.token && (promptBox.value||files.files.length)){
     notify('Cancel the current draft before changing destination.');
     return;
   }
   target=t;
   quick.hidden=false;
-  el('target').textContent=name(t)+' · '+t.route.slice(-8)+' · Tab '+t.tabId;
+  el('target').title=t.title+' · '+t.route;
+  el('target').textContent=name(t)+' · '+t.route.slice(13).slice(-8)+' · Tab '+t.tabId;
   notify('');
   promptBox.focus();
 }
@@ -220,6 +222,9 @@ function row(t){
   }else if(t.status==='done'&&t.lastFinishedAt){
     info.append(' · '+new Date(t.lastFinishedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   }
+  if(tabs.some(other=>other.tabId!==t.tabId && name(other)===name(t))){
+    info.append(' · '+(t.route?.startsWith('conversation:')?t.route.slice(13).slice(-6)+' · ':'')+'Tab '+t.tabId);
+  }
   if(t.queueCount)info.append(' · '+t.queueCount+' in queue');
   focus.append(node('span',(pref(t).pin?'★ ':'')+name(t),'name'),info);
   const add=button('＋','Quick queue · '+name(t),()=>compose(t));
@@ -230,7 +235,15 @@ function row(t){
     await api({type:'CQ_FOCUS_TAB',tabId:t.tabId});
     await api({type:'CQ_COMMAND',tabId:t.tabId,command:'togglePanel'});
   });
-  card.append(focus,add,open,button('⋯','Edit · '+name(t),()=>settings(t)));
+  card.append(focus);
+  if(t.queueCount && ['paused','queued'].includes(t.status) && t.route?.startsWith('conversation:')){
+    card.append(button('▶','Run next · '+name(t),async()=>{
+      if(t.status==='paused')await api({type:'CQ_FOCUS_TAB',tabId:t.tabId});
+      const result=await api({type:'CQ_QUICK',command:'runNext',tabId:t.tabId,token:t.token,route:t.route});
+      if(!result?.ok)notify(result?.error||'Check this chat before resuming.');
+    }));
+  }
+  card.append(add,open,button('⋯','Edit · '+name(t),()=>settings(t)));
   return card;
 }
 function draw(){

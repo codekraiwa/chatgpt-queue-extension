@@ -843,6 +843,7 @@
     const epoch = routeEpoch;
     const expectedState = state;
     const startPath=location.pathname;
+    let staged=false,clicked=false;
     const editor = getComposer();
     const assertRoute = () => {
       if (!sameRoute(epoch) || location.pathname!==startPath || state !== expectedState || state.activeQueueItemId !== item.id ||
@@ -867,7 +868,7 @@
       }
       assertRoute();
       if(composerText(editor)) throw Error("Draft changed");
-      if (item.text?.trim()) setComposerText(item.text, focusSnapshot);
+      if (item.text?.trim()) {setComposerText(item.text, focusSnapshot);staged=true;}
       await sleep(500);
       assertRoute();
       restoreQueueEditorFocus(focusSnapshot);
@@ -889,7 +890,7 @@
       state.clicked=item.id;
       persistState();
       submittingQueuedPrompt = true;
-      try { send.click(); }
+      try { clicked=true;send.click(); }
       finally { submittingQueuedPrompt = false; }
       restoreQueueEditorFocus(focusSnapshot);
       queueMicrotask(() => restoreQueueEditorFocus(focusSnapshot));
@@ -905,6 +906,11 @@
       },30000);
       return true;
     } catch (err) {
+      // Never clear a user edit or a newly mounted editor.
+      if(staged && !clicked && editor.isConnected && editor===getComposer() &&
+          composerText(editor)===item.text.replace(/\r/g,"").trim()){
+        try{setComposerText("",focusSnapshot);}catch{}
+      }
       if (sameRoute(epoch) && state === expectedState && state.queue[0]===item) {
         state.queueBlocked = true;
         saveState();
@@ -1218,6 +1224,7 @@
   }
   async function addDraftToQueue(){
     if (!syncConversation()) return;
+    if(conversationKey.startsWith("page:")){statusEl.textContent="Open a conversation first.";return;}
     const text=input.value.trim();if(!text&&!draftImages.length)return;
     state.queue.push({id:makeId("q"),text,images:draftImages.map(x=>({...x})),addedAt:Date.now()});input.value="";draftImages=[];saveState();renderDraft();if(generationState==="idle")maybeRunQueue();
   }
@@ -1428,15 +1435,15 @@
     }
     if(msg.type==="CQ_PROBE"){if(syncConversation())reportStatus();return;}
     if(msg.type==="CQ_ACCEPT"){
+      if(msg.command==="runNext"){
+        if(!matchesTarget(msg))return sendResponse({ok:false,error:"Chat changed. Select it again."});
+        resumeQueue();sendResponse({ok:!state.queueBlocked});return;
+      }
       acceptQuick(msg).then(sendResponse,e=>sendResponse({ok:false,error:e.message}));
       return true;
     }
     if(msg.type!=="CQ_COMMAND")return;
     if(msg.command==="togglePanel"){togglePanel();sendResponse({ok:true});}
-    else if(msg.command==="runNext"){
-      if (!syncConversation()) { sendResponse({ok:false,error:"Tab identity not ready"}); return; }
-      resumeQueue();sendResponse({ok:true});
-    }
     else if(msg.command==="ackDone"){markDoneSeen();sendResponse({ok:true});}
   });
 

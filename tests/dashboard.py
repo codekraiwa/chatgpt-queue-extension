@@ -1,6 +1,6 @@
 """Run with Python Playwright and Chromium. All HTTPS requests are intercepted."""
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[1]
 fixture = """<!doctype html><meta charset=utf-8><title>CHAT</title>
@@ -48,7 +48,8 @@ with sync_playwright() as pw:
         panel.fill('#prompt',msg)
     def submit(ok=True):
         panel.click('#enqueue')
-        panel.wait_for_function("!document.querySelector('#enqueue').disabled && !!document.querySelector('#notice').textContent")
+        expect(panel.locator('#enqueue')).to_be_enabled()
+        expect(panel.locator('#notice')).not_to_be_empty()
         print(panel.inner_text('#notice'))
         assert panel.locator('#quick').is_visible()!=ok
         if not ok: panel.click('#cancel')
@@ -62,11 +63,12 @@ with sync_playwright() as pw:
     panel.set_input_files('#photos',root/'icon16.png')
     submit()
     panel.screenshot(path='/tmp/dashboard.png')
-    a.wait_for_function('sent.length>=2',timeout=15000)
-    b.wait_for_function('sent.length>=1',timeout=12000)
+    a.wait_for_function('sent.length>=2',polling=50,timeout=15000)
+    b.wait_for_function('sent.length>=1',polling=50,timeout=12000)
     assert sent(a)==[['/c/Alpha','one',[]],['/c/Alpha','two',[]]],sent(a)
     assert sent(b)==[['/g/g-p-123-business/c/Beta','picture',['icon16.png']]],sent(b)
     print('PASS parallel FIFO, background focus change, image')
+    expect(panel.locator('.entry[data-state=working]')).to_have_count(0,timeout=11000)
     draft('Beta','stale')
     b.reload()
     panel.wait_for_timeout(1000)
@@ -78,4 +80,17 @@ with sync_playwright() as pw:
     b.wait_for_timeout(1500)
     assert not sent(b)
     print('PASS stale reload and route switch before click')
+    panel.fill("#find","Alpha")
+    expect(panel.locator(".entry")).to_have_count(1)
+    panel.locator('[title^=Edit]').first.click()
+    panel.fill("#folder","Finance")
+    panel.fill("#alias","Invoices")
+    panel.check("#pin")
+    panel.click("button[value=save]")
+    panel.fill("#find","")
+    panel.get_by_role("button",name="Pinned",exact=True).click()
+    expect(panel.locator(".name")).to_contain_text("Invoices")
+    expect(panel.locator(".group")).to_contain_text("Finance")
+    assert panel.evaluate("document.body.scrollWidth<=innerWidth")
+    print("PASS search, alias, pin, manual space, 330px width")
     ctx.close()
