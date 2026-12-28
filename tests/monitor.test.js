@@ -123,3 +123,19 @@ test("automatic recovery uses only missing live receivers, serially, by document
  const second=await m.msg({type:"CQ_RECONNECT"});await settle(second.job);
  assert.equal(second.job.repaired,0);assert.deepEqual(calls,[2,3]);
 });
+test("check Chrome foreground state again before navigation and reject other documents",async()=>{
+ const m=mock(fast);m.tabs.splice(2);await m.status(2,"idle");
+ const check={type:"CQ_RELOAD_CHECK",token:"2-1"};
+ const sender={tab:m.tabs[1],documentId:"D2-1"};
+ assert.equal((await m.msg(check,sender)).ok,false);
+ const results=[];
+ m.chrome.tabs.sendMessage=async()=>{
+   results.push((await m.msg(check,sender)).ok);
+   results.push((await m.msg(check,{...sender,documentId:"other"})).ok);
+   sender.tab.active=true;
+   results.push((await m.msg(check,sender)).ok);
+   return {ok:false};
+ };
+ const {job}=await m.msg({type:"CQ_SLOW_RELOAD"});
+ await settle(job);assert.deepEqual(results,[true,false,false]);assert.equal(job.reloaded,0);
+});

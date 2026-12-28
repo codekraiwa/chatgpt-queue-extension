@@ -231,7 +231,11 @@ with sync_playwright() as pw:
       const panel=document.createElement('div');panel.id='cq-extension-panel';
       panel.innerHTML='<textarea id="cq-input">KEEP</textarea>';document.body.append(panel);
     }""")
-    idle_page=chat('/c/RefreshMe')
+    # Explicit Chrome background tab, independent of headless visibility.
+    with ctx.expect_page() as idle_event:
+        sw.evaluate("""async()=>{await chrome.tabs.create({url:'https://chatgpt.com/c/RefreshMe',active:false})}""")
+    idle_page=idle_event.value
+    idle_page.wait_for_selector('#prompt-textarea')
     protected=chat('/c/ProtectMe')
     protected.fill('#prompt-textarea','DRAFT-KEEP')
     idle_page.evaluate('window.probe=true')
@@ -251,6 +255,9 @@ with sync_playwright() as pw:
     assert idle_page.evaluate('window.probe')
     expect(offline.locator('#cq-multichat')).to_have_count(1)
     print('PASS reconnect missing receiver, no navigation, repeat click, unsaved editor preserved')
+    print("Reload diagnostics",idle_page.evaluate("document.visibilityState"),
+        sw.evaluate("""async()=>(await chrome.tabs.query({url:'https://chatgpt.com/*'}))
+          .map(t=>[t.url,t.active,t.status,t.windowId])"""))
     panel.click('#repair summary')
     panel.click('#reload-all')
     expect(panel.locator('#reload-result')).to_contain_text('1 refreshed',timeout=12000)

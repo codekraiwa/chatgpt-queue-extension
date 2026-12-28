@@ -244,6 +244,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     openLocal(msg.route).then(()=>sendResponse({ok:true}),()=>sendResponse({ok:false}));
     return true;
   }
+  if(msg.type==="CQ_RELOAD_CHECK"){
+    const row=tabState.get(sender.tab?.id);
+    sendResponse({ok:!!(maintenance?.running && !maintenance.stop && maintenance.mode==="reload" &&
+      pendingReload===row && row?.documentId && row.documentId===sender.documentId &&
+      row.token===msg.token && eligible(sender.tab) && !sender.tab.active && !sender.tab.audible)});
+    return;
+  }
   if(["CQ_RECONNECT","CQ_SLOW_RELOAD","CQ_STOP_PASS"].includes(msg.type)){
     const panel=sender.url===chrome.runtime.getURL("popup.html");
     if(sender.tab?.incognito || (!panel && !(msg.type==="CQ_RECONNECT" &&
@@ -499,7 +506,7 @@ async function openLocal(route){
 
 // A single worker owns both actions across all windows. A lost worker cannot
 // resume a destructive pass. Completion requires a new document and live status.
-let maintenance=null;
+let maintenance=null, pendingReload=null;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function eligible(t){
   return t?.url?.startsWith("https://chatgpt.com/") && !t.incognito &&
@@ -521,7 +528,7 @@ function startPass(mode,protect,only){
 }
 async function runPass(job,protect,only){
   await ready;
-  const tabs=only==null ? await chrome.tabs.query({url:"https://chatgpt.com/*"}) :
+  const tabs=only==null ? [...await chrome.tabs.query({url:"https://chatgpt.com/*"})] :
     [await chrome.tabs.get(only)];
   job.total=tabs.length;
   // Restore the visible monitor first. Hidden documents are attached serially.
@@ -576,8 +583,10 @@ async function reloadIdle(t,job){
      row.queueCount || row.paused || !["idle","done"].includes(row.status))return "skipped";
   // A missing reply might mean the navigation already started. Never proceed
   // to a second reload without positive confirmation of the first.
+  pendingReload=row;
   const reply=await chrome.tabs.sendMessage(t.id,{type:"CQ_SAFE_RELOAD",url:t.url,token:row.token},
     {documentId:row.documentId}).catch(()=>null);
+  pendingReload=null;
   if(reply?.ok===false)return "skipped";
   for(let i=0;i<45;i++){
     await delay(1000);

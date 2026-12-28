@@ -1633,7 +1633,7 @@
   function togglePanel(){createPanel();panel.style.display=(!panel.style.display||panel.style.display==="none")?"block":"none";render();}
 
   function mayReload(msg){
-    if(!queueReady || !document.hidden || msg.url!==location.href || msg.token!==routeToken ||
+    if(!queueReady || msg.url!==location.href || msg.token!==routeToken ||
        conversationFromUrl()!==conversationKey || document.readyState!=="complete" ||
        sending || submittingQueuedPrompt || accepting.size || state.activeQueueItemId ||
        state.queue.length || state.queueBlocked || state.startedAt || state.stopped ||
@@ -1651,10 +1651,15 @@
       return;
     }
     if(msg.type==="CQ_SAFE_RELOAD"){
-      const ok=mayReload(msg);
-      sendResponse({ok});
-      if(ok)location.reload();
-      return;
+      // A visible renderer can be a background tab. Check Chrome's active
+      // tab flag at the last moment, then recheck drafts and work locally.
+      if(!mayReload(msg)){sendResponse({ok:false});return;}
+      chrome.runtime.sendMessage({type:"CQ_RELOAD_CHECK",token:routeToken}).then(result=>{
+        const ok=!!result?.ok && mayReload(msg);
+        sendResponse({ok});
+        if(ok)location.reload();
+      },()=>sendResponse({ok:false}));
+      return true;
     }
     if(msg.type==="CQ_GLOBAL_SETTINGS_CHANGED"){
       applyGlobalSettings(msg.settings || {});
