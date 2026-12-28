@@ -189,5 +189,40 @@ with sync_playwright() as pw:
     work.wait_for_function("sent.length===2",polling=50,timeout=18000)
     assert sent(work)[1][1]=='QUEUE-OK' and work.evaluate("window.delay")>=8000
     print('PASS Worked + Copy + feedback, badge removed, 12.5s gap, Run Next, resumed work, terminal status, one send at',work.evaluate("window.delay"),'ms')
+    # Exercise the new controls using only the intercepted pages.
+    panel.bring_to_front()
+    panel.click("#device-link")
+    panel.check("#sync-on")
+    panel.fill("#device-name","Test desk")
+    panel.click("#sync-save")
+    expect(panel.locator("#sync-result")).to_contain_text("Saved")
+    panel.click("#sync-back")
+    sw.evaluate("""async()=>{
+      const data=await chrome.storage.sync.get(null);
+      const key=Object.keys(data).find(k=>k.startsWith('cqLive2.'));
+      if(!key || !data[key].rows.length || data[key].rows.some(r=>r[3]))throw Error('status/title privacy');
+      await chrome.storage.sync.set({'cqLive2.peer':{name:'Other desk',at:Date.now(),rows:[['Remote01','working','Imports','',Date.now()]]},
+        'cqGroup2.conversation:Remote01':{folder:'Warehouse',alias:'Remote stock',pin:true}});
+    }""")
+    panel.get_by_role('button',name='Remote',exact=True).click()
+    expect(panel.locator('.remote .name')).to_contain_text('Remote stock')
+    expect(panel.locator('.remote .detail')).to_contain_text('Other desk')
+    expect(panel.locator('.remote button[title^="Quick queue"]')).to_have_count(0)
+    expect(panel.locator('.group')).to_contain_text('Warehouse')
+    assert panel.evaluate("document.body.scrollWidth<=innerWidth")
+    panel.get_by_role('button',name='All',exact=True).click()
+    idle_page=chat('/c/RefreshMe')
+    protected=chat('/c/ProtectMe')
+    protected.fill('#prompt-textarea','DRAFT-KEEP')
+    idle_page.evaluate('window.probe=true')
+    protected.evaluate('window.probe=true')
+    panel.bring_to_front()
+    panel.wait_for_timeout(11000)
+    panel.on('dialog',lambda d:d.accept())
+    panel.click('#reload-all')
+    expect(panel.locator('#reload-result')).to_contain_text('refreshed')
+    idle_page.wait_for_function('!window.probe')
+    assert protected.evaluate("window.probe && editor.value==='DRAFT-KEEP'")
+    print("PASS opt-in sync, hidden titles, remote group, no remote queue, refresh, draft preserved",panel.inner_text('#reload-result'))
     ctx.close()
 

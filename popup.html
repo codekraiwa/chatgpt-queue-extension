@@ -14,7 +14,7 @@
     </div>
     <div class="top-actions">
       <button id="settings-btn" class="icon-button" title="Settings" aria-label="Settings">⚙</button>
-      <button id="refresh" class="icon-button" title="Refresh" aria-label="Refresh">↻</button>
+      <button id="refresh" class="icon-button" title="Refresh list" aria-label="Refresh list">↻</button>
     </div>
   </header>
 
@@ -23,6 +23,12 @@
       <input id="find" type="search" placeholder="Find a chat or space" aria-label="Search chats">
       <button id="new" title="New chat">＋ Chat</button>
     </div>
+    <div class="tools device-tools">
+      <button id="reload-all" title="Reload idle ChatGPT tabs across local windows">↻ Refresh all tabs</button>
+      <button id="device-link">Device sync · Off</button>
+    </div>
+    <output id="reload-result" role="status"></output>
+    <button id="reload-old" hidden>Review disconnected tabs</button>
     <nav id="filters"></nav>
     <div class="tools sub">
       <select aria-label="Group chats" id="group"><option value="project">By space</option><option value="window">By window</option><option value="none">Priority</option></select>
@@ -50,6 +56,16 @@
 
   <main id="settings-view" class="settings-view hidden">
     <div class="settings-card">
+      <div class="settings-title">Device sync</div>
+      <label class="setting-row"><span><strong>Sync status &amp; groups</strong>
+        <small>Enable on each trusted Chrome profile. Shares saved chat IDs, statuses, project and group names, aliases and layout through Google Chrome Sync. Prompts, messages, attachments and queues stay local.</small></span>
+        <input type="checkbox" id="sync-on"></label>
+      <label class="setting-control">Device name<input id="device-name" maxlength="24" placeholder="Office Mac"></label>
+      <label class="setting-row"><span><strong>Include chat titles</strong><small>Off uses aliases or short chat IDs. Others signed into this Chrome profile may see the synced data.</small></span>
+        <input type="checkbox" id="sync-titles"></label>
+      <button class="wide-button" id="sync-save">Save device sync</button>
+      <p id="sync-result" class="settings-note" role="status"></p>
+      <button id="sync-back" class="wide-button secondary">Back to chats</button>
       <div class="settings-title">Notifications & sound</div>
       <label class="setting-row"><span><strong>Notify when finished</strong><small>Show a Chrome notification when a response completes.</small></span><input id="setting-notify" type="checkbox"></label>
       <label class="setting-row"><span><strong>Only when tab isn't active</strong><small>Suppress completion notifications while you are already viewing that tab.</small></span><input id="setting-inactive" type="checkbox"></label>

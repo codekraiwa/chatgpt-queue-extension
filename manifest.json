@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Prompt & Leave, ChatGPT Queue",
-  "version": "2.1.1",
-  "description": "Floating multi-chat monitor, side panel and guarded FIFO queues for ChatGPT. Local chat data, no telemetry.",
+  "version": "2.2.0",
+  "description": "Monitor ChatGPT across tabs and devices. Optional Chrome Sync for status and groups. Guarded queues run locally.",
   "permissions": [
     "storage",
     "notifications",
     "offscreen",
-    "sidePanel"
+    "sidePanel",
+    "alarms"
   ],
   "host_permissions": [
     "https://chatgpt.com/*"

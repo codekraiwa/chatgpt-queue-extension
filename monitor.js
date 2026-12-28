@@ -1,5 +1,4 @@
-// Isolated floating UI. Chat metadata is local. Only appearance and sound
-// preferences use Chrome sync. No page bridges, analytics or remote resources.
+// Closed floating UI. Optional remote rows are display-only. No remote queue actions.
 (() => {
   "use strict";
   const host=document.createElement("div");
@@ -11,7 +10,8 @@
   let look={...defaults}, prefs={}, undo=null, rows=[], port, retry, serial=0;
   let hidden=false,activeOnly=false,editing=null,settings=false,pausedDraw=false,mini=false;
   let pos=null,locked=false,sound=true;
-  const labels={working:"Working",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
+  let message="", deviceSync={};
+  const labels={stale:"Last seen",working:"Working",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
     attention:"Attention",error:"Error",stopped:"Stopped",idle:"Idle",queued:"Queued",
     paused:"Paused",sending:"Sending",unknown:"Reload tab"};
   const key=t=>t.route?.startsWith("conversation:")?t.route:"tab-"+t.tabId;
@@ -20,7 +20,7 @@
   const group=t=>pref(t).folder||t.project||"Unsorted";
   const status=t=>pref(t).pending && ["done","draft","idle"].includes(t.status)?"pending":t.status;
   const rank=t=>prefs.order?.indexOf(key(t))>=0?prefs.order.indexOf(key(t)):Infinity;
-  const ordered=()=>[...rows].sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||rank(a)-rank(b)||a.tabId-b.tabId);
+  const ordered=()=>[...rows].sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||rank(a)-rank(b)||Number(!!a.remote)-Number(!!b.remote)||String(a.tabId).localeCompare(String(b.tabId)));
   function node(tag,text,cls){
     const n=document.createElement(tag);
     if(text!=null)n.textContent=text;
@@ -142,7 +142,7 @@
     bar.append(button("↑","Move up in group",()=>move(t,-1)),button("↓","Move down in group",()=>move(t,1)));
     const save=node("button","Save","save");save.type="submit";
     box.onsubmit=e=>{e.preventDefault();patch({alias:alias.value.trim(),folder:folder.value.trim()});};
-    box.append(node("strong",name(t)),node("small","Tab "+t.tabId+" · "+(t.route||"Reload tab")),alias,folder,bar,
+    box.append(node("strong",name(t)),node("small",(t.remote?t.device:"Tab "+t.tabId)+" · "+(t.route||"Reload tab")),alias,folder,bar,
       node("small","Pending is a reminder only. It never starts or pauses the queue."),save,
       button("Back","Back",()=>{editing=null;draw();}));
     list.replaceChildren(box);alias.focus();
@@ -167,24 +167,31 @@
       if(confirm("Reset groups, names, hidden chats, order and appearance? Queues stay intact."))change({},true);
     });
     for(const n of [reset,select,range,compact])n.disabled=locked;
-    box.append(select,line,compact,beep,reset,node("small","Chrome Sync · appearance and alerts only. Chats, groups and queues stay on this device."),
+    box.append(select,line,compact,beep,reset,node("small",deviceSync.error||(deviceSync.enabled?"Device sync on · "+deviceSync.name:"Enable status and group sync in the Chrome side panel. Queues stay local.")),
       button("Back","Back",()=>{settings=false;draw();}));
     list.replaceChildren(box);
   }
   function entry(t){
     const s=status(t),row=node("div",null,"row "+s+(t.active?" current":""));
     const label=labels[s]||"Idle",detail=t.phase&&s==="working"?t.phase:label;
-    const go=button("",name(t)+" · "+label+" · Tab "+t.tabId,()=>api({type:"CQ_FOCUS_TAB",tabId:t.tabId}),"go");
+    const go=button("",t.remote?"Open here · "+t.device+" · "+name(t)+" · "+new Date(t.updatedAt).toLocaleTimeString():name(t)+" · "+label+" · Tab "+t.tabId,
+      ()=>api(t.remote?{type:"CQ_OPEN_REMOTE",route:t.route}:{type:"CQ_FOCUS_TAB",tabId:t.tabId}),"go");
     const note=node("span",detail,"state");
     if(t.startedAt){const time=node("time");time.dataset.start=t.startedAt;note.append(time);}
-    go.append(node("i",null,"dot"),node("span",(pref(t).pin?"★ ":"")+(pref(t).pending&&s!=="pending"?"⚑ ":"")+name(t),"title"),note);
+    go.append(node("i",null,"dot"),node("span",(t.remote?"↗ "+t.device+" · ":"")+(pref(t).pin?"★ ":"")+(pref(t).pending&&s!=="pending"?"⚑ ":"")+name(t),"title"),note);
     row.append(go);
-    if(t.token)row.append(button(t.queueCount?String(t.queueCount):"≡","Open queue · "+name(t),async()=>{
+    if(!t.remote&&t.token)row.append(button(t.queueCount?String(t.queueCount):"≡","Open queue · "+name(t),async()=>{
       await api({type:"CQ_FOCUS_TAB",tabId:t.tabId});
       await api({type:"CQ_COMMAND",tabId:t.tabId,command:"togglePanel"});
     }));
     if(!locked)row.append(button("⋯","Organize · "+name(t),()=>{editing=t;draw();}));
     return row;
+  }
+  async function reloadAll(){
+    if(!confirm("Refresh idle ChatGPT tabs on this computer? Active work, drafts, queues and unverified tabs are protected."))return;
+    const result=await api({type:"CQ_RELOAD_ALL"}).catch(()=>null);
+    message=result?.ok?result.reloaded+" refreshed · "+result.skipped+" protected · "+result.disconnected+" disconnected":"Check the side panel";
+    draw();setTimeout(()=>{message="";if(!settings&&!editing)draw();},6000);
   }
   function draw(){
     if(pausedDraw||document.hidden)return;
@@ -197,7 +204,7 @@
     const fold=()=>{mini=!mini;chrome.storage.local.set({cqMini:mini});draw();};
     head.replaceChildren(title);
     if(mini)title.onclick=fold;
-    else head.append(button(locked?"🔒":"⌖",locked?"Unlock layout":"Lock layout",()=>{
+    else head.append(button("↻","Refresh all tabs",reloadAll),button(locked?"🔒":"⌖",locked?"Unlock layout":"Lock layout",()=>{
       locked=!locked;editing=null;chrome.storage.local.set({cqLock:locked});draw();
     }),button("⚙","Appearance and sound",()=>{editing=null;settings=!settings;draw();}));
     head.append(button(mini?"+":"−",mini?"Expand":"Minimize",fold));
@@ -207,6 +214,7 @@
     if(editing){edit(editing);place();return;}
     const scroll=list.scrollTop,groups=new Map();
     list.replaceChildren();
+    if(message)list.append(node("small",message));
     for(const t of ordered()){
       if(!!pref(t).hide!==hidden || (!hidden&&activeOnly&&["idle","unknown"].includes(status(t))))continue;
       const g=group(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);
@@ -229,7 +237,7 @@
     const id=++serial;
     const r=await api({type:"CQ_GET_TABS"}).catch(()=>null);
     if(id!==serial||!r?.ok)return;
-    rows=r.tabs;
+    rows=r.tabs.concat(r.remote||[]);deviceSync=r.deviceSync||{};
     if(!editing&&!settings)draw();
   }
   function connect(){

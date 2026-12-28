@@ -90,6 +90,7 @@ settingsBtn.onclick = () => {
   settingsBtn.classList.add("hidden");
   pageTitle.textContent = "Settings";
   loadGlobalSettings();
+  showSync();
 };
 
 backBtn.onclick = () => {
@@ -103,17 +104,60 @@ backBtn.onclick = () => {
 
 const el=id=>document.getElementById(id);
 const api=msg=>chrome.runtime.sendMessage(msg);
-const labels={stopped:'Stopped',draft:'Draft',pending:'Pending',error:'Error',retry:'Retry',attention:'Attention',done:'Done',paused:'Paused',
+const labels={stale:'Last seen',stopped:'Stopped',draft:'Draft',pending:'Pending',error:'Error',retry:'Retry',attention:'Attention',done:'Done',paused:'Paused',
   working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Reload tab'};
 const rank=t=>Object.keys(labels).indexOf(t.status);
 const key=t=>t.route?.startsWith('conversation:')?t.route:'tab-'+t.tabId;
 let locked=false, prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
 const pref=t=>prefs[key(t)]||{};
 const name=t=>pref(t).alias||t.title||'New chat';
-const group=t=>prefs.mode==='none'?'By priority':prefs.mode==='window'?'Window '+t.windowId:
+const group=t=>prefs.mode==='window'&&t.remote?t.device:prefs.mode==='none'?'By priority':prefs.mode==='window'?'Window '+t.windowId:
   pref(t).folder||t.project||'Unsorted';
 const quick=el('quick'), promptBox=el('prompt'), files=el('photos');
 const notify=text=>el('notice').textContent=text;
+let device={};
+const syncText=()=>device.error||(!device.enabled?"Off on this computer":(
+  (device.peers||0)+" other devices with recent chats. Updates may be delayed."+
+  (device.omitted?" "+device.omitted+" chats over Chrome storage limit.":"")));
+function showSync(){
+  el('sync-on').checked=!!device.enabled;
+  el('sync-titles').checked=!!device.titles;
+  el('device-name').value=device.name||"";
+  el('sync-result').textContent=syncText();
+}
+el("device-link").onclick=()=>settingsBtn.click();
+el("sync-back").onclick=()=>backBtn.click();
+el("sync-save").onclick=async()=>{
+  el("sync-save").disabled=true;
+  try{
+    const r=await api({type:"CQ_SYNC_SETUP",enabled:el("sync-on").checked,
+      name:el("device-name").value,titles:el("sync-titles").checked});
+    if(!r?.ok)throw Error();
+    device=r.deviceSync;showSync();await load();
+    el("sync-result").textContent="Saved · "+syncText();
+  }catch{el("sync-result").textContent="Sync setup failed. Check Chrome Sync or storage quota.";}
+  finally{el("sync-save").disabled=false;}
+};
+async function refreshAll(includeDisconnected=false){
+  if(target&&(promptBox.value||files.files.length||el('enqueue').disabled)){
+    el("reload-result").textContent="Finish or cancel your Quick Queue draft first.";return;
+  }
+  const question=includeDisconnected?
+    "Reload unconnected ChatGPT tabs too? Check those tabs first. Work or unsaved drafts in them could be lost.":
+    "Refresh ChatGPT tabs on this computer? Active work, drafts, queues and unverified tabs will be skipped.";
+  if(!confirm(question))return;
+  el("reload-all").disabled=el("reload-old").disabled=true;
+  try{
+    const r=await api({type:"CQ_RELOAD_ALL",includeDisconnected,protect:target?.tabId});
+    if(!r?.ok)throw Error();
+    el("reload-result").textContent=r.reloaded+" refreshed · "+r.skipped+" protected · "+r.disconnected+" disconnected";
+    el("reload-old").hidden=!r.disconnected;
+    await load();
+  }catch{el("reload-result").textContent="Could not refresh. Check open tabs.";}
+  finally{el("reload-all").disabled=el("reload-old").disabled=false;}
+}
+el("reload-all").onclick=()=>refreshAll();
+el("reload-old").onclick=()=>refreshAll(true);
 function node(tag,text,cls=''){
   const n=document.createElement(tag);
   n.textContent=text;
@@ -213,7 +257,8 @@ function row(t){
   card.draggable=!locked;
   card.ondragstart=e=>{drag=t;e.dataTransfer.setData('text/plain',name(t));};
   card.ondragend=()=>{drag=null;};
-  const focus=button('',t.title+' · '+(t.route||'')+' · Tab '+t.tabId,()=>api({type:'CQ_FOCUS_TAB',tabId:t.tabId}));
+  const focus=button('',t.remote?'Open here · '+t.device+' · '+name(t):t.title+' · '+(t.route||'')+' · Tab '+t.tabId,
+    ()=>api(t.remote?{type:'CQ_OPEN_REMOTE',route:t.route}:{type:'CQ_FOCUS_TAB',tabId:t.tabId}));
   focus.className='go';
   const info=node('span',labels[t.status]||'Idle','detail');
   if(t.phase&&t.status==='working')info.append(' · '+t.phase);
@@ -225,11 +270,20 @@ function row(t){
   }else if(t.status==='done'&&t.lastFinishedAt){
     info.append(' · '+new Date(t.lastFinishedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
   }
-  if(tabs.some(other=>other.tabId!==t.tabId && name(other)===name(t))){
+  if(!t.remote&&tabs.some(other=>other.tabId!==t.tabId && name(other)===name(t))){
     info.append(' · '+(t.route?.startsWith('conversation:')?t.route.slice(13).slice(-6)+' · ':'')+'Tab '+t.tabId);
+  }
+  if(t.remote){
+    info.append(' · '+t.device+' · '+new Date(t.updatedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
+    card.classList.add("remote");
   }
   if(t.queueCount)info.append(' · '+t.queueCount+' in queue');
   focus.append(node('span',(pref(t).pin?'★ ':'')+name(t),'name'),info);
+  if(t.remote){
+    card.append(focus);
+    if(!locked)card.append(button('⋯','Edit · '+name(t),()=>settings(t)));
+    return card;
+  }
   const add=button('＋','Quick queue · '+name(t),()=>compose(t));
   if(!t.route?.startsWith('conversation:')){
     add.disabled=true;add.title='Open a saved chat first';
@@ -256,7 +310,7 @@ function draw(){
   const query=el('find').value.trim().toLowerCase();
   const count=states=>tabs.filter(t=>states.includes(t.status)).length;
   summaryEl.textContent=count(['error','retry','attention','paused','stopped'])+' need you · '+count(['done'])+' done · '+count(['working','sending'])+' running';
-  const rules={All:t=>true,Active:t=>pref(t).pending||!['idle','unknown'].includes(t.status),Done:t=>t.status==='done',
+  const rules={All:t=>true,...(device.enabled?{Remote:t=>t.remote}:{}),Active:t=>pref(t).pending||!['idle','unknown'].includes(t.status),Done:t=>t.status==='done',
     Pending:t=>pref(t).pending,Pinned:t=>pref(t).pin,Hidden:t=>pref(t).hide,History:()=>false};
   el('filters').replaceChildren(...Object.keys(rules).map(k=>{
     const b=button(k,k,()=>{filter=k;draw();});
@@ -275,7 +329,7 @@ function draw(){
   const ord=t=>prefs.order?.indexOf(key(t))>=0?prefs.order.indexOf(key(t)):Infinity;
   const ordered=tabs.filter(t=>rules[filter](t) && (filter==='Hidden'||!pref(t).hide) &&
     (!prefs.hideIdle||filter!=='All'||t.status!=='idle') &&
-    [name(t),t.title,group(t),t.route].join(' ').toLowerCase().includes(query))
+    [name(t),t.title,group(t),t.route,t.device].join(' ').toLowerCase().includes(query))
     .sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||(prefs.mode==='none'?0:ord(a)-ord(b))||rank(a)-rank(b)||b.updatedAt-a.updatedAt);
   for(const t of ordered){
     if(!groups.has(group(t)))groups.set(group(t),[]);
@@ -316,7 +370,10 @@ async function load(){
   const snapshot=JSON.stringify([data,local.dashboard,local.cqLock],(k,v)=>k==='updatedAt'?undefined:v);
   if(snapshot===lastSnapshot)return;
   lastSnapshot=snapshot;
-  locked=!!local.cqLock;tabs=data.tabs;events=data.activity;prefs=local.dashboard||{};
+  device=data.deviceSync||{};
+  el("device-link").textContent=device.error?"Sync issue":device.enabled?"Devices · "+(device.peers||0)+" remote":"Device sync · Off";
+  el("device-link").title=syncText();
+  locked=!!local.cqLock;tabs=data.tabs.concat(data.remote||[]);events=data.activity;prefs=local.dashboard||{};
   draw();
 }
 chrome.runtime.onMessage.addListener(m=>{if(m.type==='CQ_CHANGED')load();});

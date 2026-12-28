@@ -1,3 +1,4 @@
+importScripts("devices.js");
 const tabState = new Map();
 const reloadTimers = new Map();
 const notificationToTab = new Map();
@@ -152,7 +153,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const restored=prior && prior.route===msg.route && now-prior.at<60000 ? prior.start : 0;
     if(msg.status==="working" || msg.status==="done" || prior?.route!==msg.route) reloadTimers.delete(tabId);
     const row = {
-      tabId, title: msg.title, url: sender.tab.url, route: msg.route, token: msg.token,
+      tabId, privateTab:!!sender.tab.incognito, title: msg.title, url: sender.tab.url, route: msg.route, token: msg.token,
       project: msg.project, documentId: sender.documentId, queueCount: msg.queueCount,
       status: msg.status, paused: msg.paused, doneUnread: msg.doneUnread,
       lastFinishedAt: msg.lastFinishedAt, updatedAt: now,
@@ -228,10 +229,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "CQ_GET_TABS") {
-    snapshot().then(sendResponse, () => sendResponse({ok:false}));
+    Promise.all([snapshot(),sender.tab?.incognito?{remote:[]} : devices.info().catch(()=>({remote:[],deviceSync:{error:"Sync unavailable"}}))])
+      .then(([data,extra])=>sendResponse({...data,...extra}),()=>sendResponse({ok:false}));
     return true;
   }
 
+  if(msg.type==="CQ_SYNC_SETUP"){
+    if(sender.url!==chrome.runtime.getURL("popup.html") || sender.tab?.incognito)return;
+    devices.configure(msg).then(result=>sendResponse({ok:true,...result}),()=>sendResponse({ok:false}));
+    return true;
+  }
+  if(msg.type==="CQ_OPEN_REMOTE"){
+    if(!/^conversation:[A-Za-z0-9_-]{1,100}$/.test(msg.route))return;
+    openLocal(msg.route).then(()=>sendResponse({ok:true}),()=>sendResponse({ok:false}));
+    return true;
+  }
+  if(msg.type==="CQ_RELOAD_ALL"){
+    if(sender.tab?.incognito)return;
+    const panel=sender.url===chrome.runtime.getURL("popup.html");
+    if(!panel && !sender.tab?.url?.startsWith("https://chatgpt.com/"))return;
+    const options={includeDisconnected:panel && msg.includeDisconnected===true,
+      protect:panel?msg.protect:null,source:sender.tab?.id};
+    reloadAll(options).then(sendResponse,()=>sendResponse({ok:false}));
+    return true;
+  }
   if (msg.type === "CQ_QUICK") {
     if (sender.tab?.url?.startsWith("https:") || sender.url !== chrome.runtime.getURL("popup.html")) return;
     enqueue(msg).then(sendResponse, () => sendResponse({ok:false,error:"Check destination queue before retrying"}));
@@ -418,6 +439,7 @@ function publish() {
     await ready;
     await chrome.storage.session.set({rows:[...tabState.values()],activity});
     invalidate();
+    devices.schedule();
     updateBadge();
   }, 60);
 }
@@ -449,6 +471,60 @@ async function snapshot() {
     return {...(valid ? row : {title:tab.title,status:"unknown",queueCount:0}),tabId:tab.id,
       active:tab.active && tab.windowId===win.id,windowId:tab.windowId};
   })};
+}
+const devices=createDeviceSync(chrome,async()=>{
+  await ready;
+  const tabs=await chrome.tabs.query({url:"https://chatgpt.com/*"});
+  return tabs.filter(t=>!t.incognito&&!t.discarded&&!t.pendingUrl&&t.status==="complete"&&t.url&&
+    tabState.get(t.id)?.url===t.url).map(t=>tabState.get(t.id));
+},invalidate);
+
+async function openLocal(route){
+  const {remote}=await devices.info();
+  if(!remote.some(t=>t.route===route))throw Error("Status expired");
+  const local=(await snapshot()).tabs.find(t=>t.route===route);
+  if(local){
+    await chrome.windows.update(local.windowId,{focused:true});
+    await chrome.tabs.update(local.tabId,{active:true});
+  }else await chrome.tabs.create({url:"https://chatgpt.com/c/"+route.slice(13)});
+}
+
+let reloading=false;
+async function reloadAll({includeDisconnected=false,protect,source}={}){
+  if(reloading)return {ok:false};
+  reloading=true;
+  try{
+    await ready;
+    const tabs=await chrome.tabs.query({url:"https://chatgpt.com/*"});
+    async function one(t){
+      if(!t.url?.startsWith("https://chatgpt.com/") || t.incognito || t.pendingUrl ||
+         t.discarded || t.status!=="complete" || t.id===protect || t.audible)return "protected";
+      const row=tabState.get(t.id);
+      if(includeDisconnected && row)return "protected";
+      if(row && (row.url!==t.url || row.queueCount || row.paused || !["idle","done"].includes(row.status)))return "protected";
+      try{
+        const reply=await chrome.tabs.sendMessage(t.id,{type:"CQ_SAFE_RELOAD",url:t.url,token:row?.token},
+          row?.documentId?{documentId:row.documentId}:{frameId:0});
+        return reply?.ok?"reloaded":"protected";
+      }catch{
+        // Only unconnected pages from before installation can be explicitly
+        // reloaded. Never override a known tab's refusal or stale document.
+        if(row || tabState.has(t.id))return "protected";
+        if(!includeDisconnected)return "disconnected";
+        try{
+          const live=await chrome.tabs.get(t.id);
+          if(live.url!==t.url || live.pendingUrl || live.discarded || live.audible ||
+             live.status!=="complete" || tabState.has(t.id))return "protected";
+          await chrome.tabs.reload(t.id);return "reloaded";
+        }catch{return "disconnected";}
+      }
+    }
+    const results=await Promise.all(tabs.filter(t=>t.id!==source).map(one));
+    const caller=tabs.find(t=>t.id===source);
+    if(caller)results.push(await one(caller));
+    const count=k=>results.filter(v=>v===k).length;
+    return {ok:true,reloaded:count("reloaded"),skipped:count("protected"),disconnected:count("disconnected")};
+  }finally{reloading=false;}
 }
 async function enqueue(msg) {
   await ready;

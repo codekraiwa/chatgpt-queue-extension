@@ -1607,7 +1607,25 @@
   function hidePanel(){if(panel)panel.style.display="none";}
   function togglePanel(){createPanel();panel.style.display=(!panel.style.display||panel.style.display==="none")?"block":"none";render();}
 
+  function mayReload(msg){
+    if(!queueReady || msg.url!==location.href || (msg.token && msg.token!==routeToken) ||
+       conversationFromUrl()!==conversationKey || document.readyState!=="complete" ||
+       sending || submittingQueuedPrompt || accepting.size || state.activeQueueItemId ||
+       state.queue.length || state.queueBlocked || state.startedAt || state.stopped ||
+       signal || visibleIssue() || generationState!=="idle" || input?.value ||
+       draftImages.length || filePicker?.files?.length || composerText(getComposer()) ||
+       attachmentCount() || document.querySelector('[role="dialog"],dialog[open]'))return false;
+    const turn=readTurn();
+    return !!getComposer() && !turn.busy && ((turn.blank && conversationKey==="new-chat") ||
+      (turn.final && hasFinish(turn) && turn.signature===confirmed));
+  }
   chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
+    if(msg.type==="CQ_SAFE_RELOAD"){
+      const ok=mayReload(msg);
+      sendResponse({ok});
+      if(ok)location.reload();
+      return;
+    }
     if(msg.type==="CQ_GLOBAL_SETTINGS_CHANGED"){
       applyGlobalSettings(msg.settings || {});
       sendResponse?.({ok:true});
