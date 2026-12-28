@@ -105,7 +105,7 @@ backBtn.onclick = () => {
 const el=id=>document.getElementById(id);
 const api=msg=>chrome.runtime.sendMessage(msg);
 const labels={stale:'Last seen',stopped:'Stopped',draft:'Draft',pending:'Pending',error:'Error',retry:'Retry',attention:'Attention',done:'Done',paused:'Paused',
-  working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Offline'};
+  verifying:'Checking',working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Offline'};
 const rank=t=>Object.keys(labels).indexOf(t.status);
 const key=t=>t.route?.startsWith('conversation:')?t.route:'tab-'+t.tabId;
 let locked=false, prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
@@ -269,7 +269,7 @@ function row(t){
     ()=>api(t.remote?{type:'CQ_OPEN_REMOTE',route:t.route}:{type:'CQ_FOCUS_TAB',tabId:t.tabId}));
   focus.className='go';
   const info=node('span',labels[t.status]||'Idle','detail');
-  if(t.phase&&t.status==='working')info.append(' · '+t.phase);
+  if(t.phase&&['working','attention'].includes(t.status))info.append(' · '+t.phase);
   if(pref(t).pending)info.append(' · Pending');
   if(t.startedAt){
     const timer=node('time',' · '+clock(t.startedAt));

@@ -436,7 +436,19 @@
     return statusFaviconLink;
   }
 
+  // The FIFO lock can outlive activity on the page. Keep it intact while
+  // independently showing verification or review on every surface.
+  function checking(){
+    return generationState==="working" && (phase==="Waiting for final" || phase==="Verifying" ||
+      phase==="Check final answer" || signal==="attention");
+  }
+  function activeLabel(){
+    if(signal==="attention")return reviewCandidate?"Check answer":"Needs attention";
+    if(sending)return "Sending";
+    return checking()?"Checking":"Running";
+  }
   function faviconState() {
+    if(checking())return "finishing";
     if (generationState === "working") return "working";
     if (state.queue.length > 0) return "queued";
     if (state.doneUnread) return "done";
@@ -577,6 +589,7 @@
   function desiredTabPrefix() {
     // Keep ChatGPT's native chat title readable at all times.
     // Status is conveyed by a compact leading symbol only.
+    if(checking())return signal==="attention"?"⏸":"⏳";
     if (generationState === "working") return "🔄";
     if (state.queue.length > 0) return "📥";
     if (state.doneUnread) return "✅";
@@ -670,6 +683,7 @@
     state.lastFinishedAt = Date.now();
     state.doneUnread = true;
     persistState();
+    if(panel)render();
     renderBrowserTabTitle();
     updateHeaderButton();
   }
@@ -683,6 +697,7 @@
 
     state.doneUnread = false;
     persistState();
+    if(panel)render();
     renderBrowserTabTitle();
     updateHeaderButton();
     reportStatus();
@@ -757,6 +772,7 @@
     if (state.stopped)return "stopped";
     if (sending) return "sending";
     if (state.queueBlocked && state.queue.length) return "paused";
+    if(checking())return "verifying";
     if (generationState === "working") return "working";
     if (state.queue.length) return "queued";
     if (composerText(getComposer()) || attachmentCount())return "draft";
@@ -1047,8 +1063,10 @@
     resetCandidate();
     persistState();
   }
+  let observedUser=null;
   function readTurn(){
     const t=CQTurn.read();
+    observedUser=t.userNode;
     if(t.work && conversationFromUrl()===conversationKey)rememberWork();
     if(t.busy || !t.candidate || (reviewed && reviewed!==t.signature) ||
       (reviewCandidate && reviewCandidate!==t.signature))forgetReview();
@@ -1061,7 +1079,7 @@
   }
   function reviewable(t){
     return !!(t.candidate && !hasFinish(t) && !sameAnswer(t) &&
-      !state.stopped && !sending && state.queue.length);
+      !state.stopped && !sending && (state.queue.length || generationState==="working"));
   }
   function offerReview(t,now){
     if(!reviewable(t)){forgetReview();return;}
@@ -1082,7 +1100,8 @@
     const epoch=routeEpoch, current=readTurn(), id=state.queue[0]?.id;
     if(!reviewable(current) || reviewCandidate!==current.signature ||
        Date.now()-reviewSince<CFG.settleMs)return;
-    if(!confirm("Has this task fully finished? Check the final answer and all tool steps. Confirming can send the next queued prompt automatically."))return;
+    const warning=id?" Confirming can send the next queued prompt automatically.":"";
+    if(!confirm("Has this task fully finished? Check the final answer and all tool steps."+warning))return;
     if(!sameRoute(epoch) || document.hidden || visibleIssue() || state.queue[0]?.id!==id)return;
     const next=readTurn();
     if(!reviewable(next) || current.signature!==next.signature || next.signature!==reviewCandidate)return;
@@ -1155,7 +1174,7 @@
       if(state.queue.length && !state.queueBlocked)interrupt("stopped");
       return;
     }
-    if(signal && (signal!=="attention" || state.queueBlocked)){signal="";reportStatus();}
+    if(signal && (signal!=="attention" || (state.queueBlocked && !reviewCandidate))){signal="";reportStatus();}
     if(t.busy){
       if(generationState!=="working")beginTurn(lastFinal);
       resetCandidate();
@@ -1216,8 +1235,11 @@
   function reportIfChanged(){
     if(lastReport!==[currentStatus(),phase,state.queue.length,projectCache].join("|")) {
       reportStatus();
-      if(statusEl)statusEl.textContent=[currentStatus(),phase,state.queue.length+" queued",
-        state.queueBlocked?"Check chat before Run Next":""].filter(Boolean).join(" · ");
+      if(generationState==="working"){
+        renderBrowserTabTitle();
+        renderStatusFavicon();
+      }
+      if(panel)render();
     }
   }
   function manualStart(){
@@ -1252,6 +1274,15 @@
     transcript=main;
     transcriptObserver=new MutationObserver(records=>{
       if(!queueReady || conversationFromUrl()!==conversationKey)return;
+      // Updating a clock on a previous request cannot restart verification.
+      // Keep observing changes in this request, including earlier tool steps.
+      if(observedUser?.isConnected){
+        records=records.filter(r=>{
+          const target=r.target.nodeType===1?r.target:r.target.parentElement;
+          return !CQTurn.beforeRequest(target,observedUser);
+        });
+        if(!records.length)return;
+      }
       // Capture short-lived work indicators even between fallback checks.
       if(!state.workSeen && records.some(r=>[...r.addedNodes,...r.removedNodes].some(n=>
         n.nodeType===1 && (n.matches?.('[data-testid="agent-progress"],[data-testid="tool-progress"],[data-testid="work-summary"]') ||
@@ -1448,7 +1479,7 @@
 
   function render(){
     if(!panel)return;
-    const showReview=reviewCandidate && state.queue.length && !sending &&
+    const showReview=reviewCandidate && (state.queue.length || generationState==="working") && !sending &&
       Date.now()-reviewSince>=CFG.settleMs && signal==="attention";
     panel.querySelector("#cq-verify").hidden=!showReview;
     statusEl.textContent = showReview ? "Waiting for proof of completion. Check the final answer before confirming." : queueReady
@@ -1458,7 +1489,7 @@
     const recovery = panel.querySelector("#cq-restore-legacy");
     if (recovery) recovery.style.display = legacyQueueCount() ? "inline-block" : "none";
     listEl.innerHTML="";
-    state.queue.forEach((item,i)=>{const row=document.createElement("div");Object.assign(row.style,{display:"flex",gap:"8px",padding:"9px 0",borderTop:"1px solid #303030"});const body=document.createElement("div");body.style.flex="1";body.style.minWidth="0";const title=document.createElement("div");title.style.whiteSpace="nowrap";title.style.overflow="hidden";title.style.textOverflow="ellipsis";title.textContent=`${i+1}. ${item.id===state.activeQueueItemId?"▶ Running · ":""}${item.text||"(images only)"}`;body.appendChild(title);if(item.images?.length){const meta=document.createElement("div");meta.style.cssText="font-size:11px;color:#999;margin-top:3px";meta.textContent=`Image × ${item.images.length}`;body.appendChild(meta);}const controls=document.createElement("div");controls.style.display="flex";controls.style.gap="3px";controls.innerHTML=`<button style="${buttonCss()}">↑</button><button style="${buttonCss()}">↓</button><button style="${buttonCss()}">×</button>`;const bs=controls.querySelectorAll("button");const locked=item.id===state.activeQueueItemId;bs.forEach(b=>{b.disabled=locked;b.style.opacity=locked?".35":"1";});bs[0].onclick=()=>moveQueueItem(i,-1);bs[1].onclick=()=>moveQueueItem(i,1);bs[2].onclick=()=>removeQueueItem(i);row.append(body,controls);listEl.appendChild(row);});
+    state.queue.forEach((item,i)=>{const row=document.createElement("div");Object.assign(row.style,{display:"flex",gap:"8px",padding:"9px 0",borderTop:"1px solid #303030"});const body=document.createElement("div");body.style.flex="1";body.style.minWidth="0";const title=document.createElement("div");title.style.whiteSpace="nowrap";title.style.overflow="hidden";title.style.textOverflow="ellipsis";title.textContent=`${i+1}. ${item.id===state.activeQueueItemId?activeLabel()+" · ":""}${item.text||"(images only)"}`;body.appendChild(title);if(item.images?.length){const meta=document.createElement("div");meta.style.cssText="font-size:11px;color:#999;margin-top:3px";meta.textContent=`Image × ${item.images.length}`;body.appendChild(meta);}const controls=document.createElement("div");controls.style.display="flex";controls.style.gap="3px";controls.innerHTML=`<button style="${buttonCss()}">↑</button><button style="${buttonCss()}">↓</button><button style="${buttonCss()}">×</button>`;const bs=controls.querySelectorAll("button");const locked=item.id===state.activeQueueItemId;bs.forEach(b=>{b.disabled=locked;b.style.opacity=locked?".35":"1";});bs[0].onclick=()=>moveQueueItem(i,-1);bs[1].onclick=()=>moveQueueItem(i,1);bs[2].onclick=()=>removeQueueItem(i);row.append(body,controls);listEl.appendChild(row);});
     renderSettings();updateHeaderButton();
   }
 
@@ -1632,6 +1663,15 @@
   function hidePanel(){if(panel)panel.style.display="none";}
   function togglePanel(){createPanel();panel.style.display=(!panel.style.display||panel.style.display==="none")?"block":"none";render();}
 
+  function recheckStatus(){
+    if(!syncConversation())return;
+    const prior=lastReport;
+    updateGenerationState();
+    if(lastReport===prior)reportStatus();
+  }
+  document.addEventListener("visibilitychange",()=>{
+    if(!document.hidden && generationState==="working")recheckStatus();
+  });
   function mayReload(msg){
     if(!queueReady || msg.url!==location.href || msg.token!==routeToken ||
        conversationFromUrl()!==conversationKey || document.readyState!=="complete" ||
@@ -1647,7 +1687,7 @@
   chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
     if(msg.type==="CQ_PING"){
       sendResponse({version:chrome.runtime.getManifest().version});
-      if(msg.report && syncConversation())reportStatus();
+      if(msg.report)recheckStatus();
       return;
     }
     if(msg.type==="CQ_SAFE_RELOAD"){
@@ -1666,7 +1706,7 @@
       sendResponse?.({ok:true});
       return;
     }
-    if(msg.type==="CQ_PROBE"){if(syncConversation())reportStatus();return;}
+    if(msg.type==="CQ_PROBE"){recheckStatus();return;}
     if(msg.type==="CQ_ACCEPT"){
       if(msg.command==="runNext"){
         if(!matchesTarget(msg))return sendResponse({ok:false,error:"Chat changed. Select it again."});

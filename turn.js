@@ -5,8 +5,13 @@ globalThis.CQTurn = (() => {
   const status = '[role="status"],[data-testid*="progress"],[data-testid*="thinking"],[aria-live="polite"],.animate-pulse,.text-token-text-tertiary[aria-busy=true]';
   const shown = n => !!n?.getClientRects().length && !n.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(n).visibility !== "hidden";
   const any = (scope,q) => [...scope.querySelectorAll(q)].some(shown);
-  const stop = b => !!b && (/^stop(?:-|$)/i.test(b.dataset.testid||'') ||
-    /^(stop|cancel generation|หยุด|ยกเลิกการสร้าง)/i.test(b.getAttribute("aria-label")||""));
+  function stop(b){
+    if(!b)return false;
+    const id=b.dataset.testid||"", label=b.getAttribute("aria-label")||"";
+    if(/^stop-(?:reading|audio|speech|playback)(?:-|$)/i.test(id) ||
+       /^(?:stop (?:reading|audio|speech|playback)\b|หยุด(?:อ่าน|เล่นเสียง))/i.test(label))return false;
+    return /^stop(?:-|$)/i.test(id) || /^(stop|cancel generation|หยุด|ยกเลิกการสร้าง)/i.test(label);
+  }
   function isSend(b) {
     if (!shown(b) || stop(b) || b.disabled || b.getAttribute("aria-disabled")==="true") return false;
     return b.dataset.testid==="send-button" || /^(Send( prompt| message)?|ส่ง(ข้อความ|พรอมต์)?)$/i.test(b.getAttribute("aria-label")||"");
@@ -39,13 +44,19 @@ globalThis.CQTurn = (() => {
       scope.dataset?.turnEnd==="true" || last?.dataset?.turnEnd==="true");
     return {blocked,explicit};
   }
+  function beforeRequest(n,user){
+    if(!user || !n)return false;
+    const parent=n.closest('article,section[data-turn],div[data-turn]');
+    return !!(parent && !parent.contains(user) && (parent.compareDocumentPosition(user)&4));
+  }
   function read() {
     const main=document.querySelector("main") || document;
     const turns=main.querySelectorAll('[data-message-author-role="assistant"],[data-message-author-role="user"]');
     const last=turns[turns.length-1];
-    let userId="";
+    let userId="", user=null;
     for(let i=turns.length-1;i>=0;i--){
       if(turns[i].dataset.messageAuthorRole==="user"){
+        user=turns[i];
         userId=turns[i].dataset.messageId||turns[i].closest("[data-turn-id]")?.dataset.turnId||"user-"+i;
         break;
       }
@@ -56,7 +67,21 @@ globalThis.CQTurn = (() => {
     const latest=last && scope.contains(last);
     const editor=document.getElementById('prompt-textarea');
     const form=editor?.closest('form') || editor?.parentElement?.parentElement;
-    const stopped=[...document.querySelectorAll('button[data-testid^="stop"],button[aria-label^="Stop" i],button[aria-label^="หยุด"],button#composer-submit-button')].some(b=>shown(b)&&stop(b));
+    // Progress widgets can remain mounted long after the answer. Exclude
+    // previous requests, but keep tools outside turn containers and earlier
+    // steps of this same request unless the step itself is marked complete.
+    function historical(n){
+      return !scope.contains(n) && beforeRequest(n,user);
+    }
+    function liveNode(n){
+      if(!shown(n) || historical(n))return false;
+      const step=n.closest('[data-testid="tool-progress"],[data-testid="agent-progress"]');
+      if(step && ending.test(step.dataset.status||step.dataset.state||"") &&
+        !step.matches('[aria-busy="true"],[data-is-streaming="true"],[data-streaming="true"],[data-message-streaming="true"]') &&
+        !n.matches('[aria-busy="true"],[data-is-streaming="true"],[data-streaming="true"],[data-message-streaming="true"]'))return false;
+      return true;
+    }
+    const stopped=[...document.querySelectorAll('button[data-testid^="stop"],button[aria-label^="Stop" i],button[aria-label^="หยุด"],button#composer-submit-button')].some(b=>shown(b)&&stop(b)&&!historical(b));
     let label='';
     let work=any(scope,workIndicators) || any(document,workSelector) ||
       !!(form && any(form,workIndicators)) || scope.dataset?.mode==="work" ||
@@ -69,7 +94,7 @@ globalThis.CQTurn = (() => {
       if(!area)continue;
       for(const n of area.querySelectorAll(status)){
         if(area===main && scope!==main && n.closest('article,section[data-turn]') && !scope.contains(n))continue;
-        if(!shown(n) || n.closest('pre,code,[data-message-author-role="user"],[contenteditable="true"]'))continue;
+        if(!liveNode(n) || n.closest('pre,code,[data-message-author-role="user"],[contenteditable="true"]'))continue;
         const hint=(n.innerText||n.textContent||'').trim();
         if(workLabel.test(hint))work=true;
         label=phase(hint);
@@ -77,7 +102,8 @@ globalThis.CQTurn = (() => {
       }
       if(label)break;
     }
-    const busy=!!(stopped || label || any(scope,live) || any(main,'[data-is-streaming="true"],[data-streaming="true"],[data-testid="agent-progress"],[data-testid="tool-progress"]') || any(scope,'[aria-busy="true"]') ||
+    const busy=!!(stopped || label || [...scope.querySelectorAll(live)].some(liveNode) ||
+      [...main.querySelectorAll('[data-is-streaming="true"],[data-streaming="true"],[data-testid="agent-progress"],[data-testid="tool-progress"]')].some(liveNode) || any(scope,'[aria-busy="true"]') ||
       scope.getAttribute?.('aria-busy')==='true' || form && (form.getAttribute('aria-busy')==='true'||any(form,'[aria-busy="true"]')));
     const role=latest ? last.dataset.messageAuthorRole : tail?.dataset.turn;
     const content=role==="assistant" && latest ? (last.textContent||'').trim() : '';
@@ -100,9 +126,9 @@ globalThis.CQTurn = (() => {
     const terminal=candidate && explicit;
     const end=terminal || (candidate && !work && feedback);
     const id=last?.dataset.messageId || scope.id || (turns.length+':'+role);
-    return {busy,userId,phase:label,role,work,candidate,terminal,final:end,id,
+    return {busy,userId,userNode:user,phase:label,role,work,candidate,terminal,final:end,id,
       signature:JSON.stringify([userId,id,content,explicit,feedback]),
       blank:!last&&!tail,root:scope};
   }
-  return {read,stop,send,isSend,phase};
+  return {read,stop,send,isSend,phase,beforeRequest};
 })();

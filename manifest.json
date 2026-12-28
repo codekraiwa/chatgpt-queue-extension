@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Prompt & Leave, ChatGPT Queue",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Monitor ChatGPT across tabs and devices. Optional Chrome Sync for status and groups. Guarded queues run locally.",
   "permissions": [
     "storage",

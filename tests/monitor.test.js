@@ -139,3 +139,21 @@ test("check Chrome foreground state again before navigation and reject other doc
  const {job}=await m.msg({type:"CQ_SLOW_RELOAD"});
  await settle(job);assert.deepEqual(results,[true,false,false]);assert.equal(job.reloaded,0);
 });
+test("Reconnect probes known active rows without reloading idle tabs",async()=>{
+ const m=mock(fast);m.tabs.splice(4);
+ for(const [i,s] of ["working","verifying","attention","idle"].entries())await m.status(i+1,s);
+ m.chrome.tabs.sendMessage=async (id,ping)=>{
+   m.messages.push([id,ping.type,ping.report]);return {version:"2.2.1"};
+ };
+ const {job}=await m.msg({type:"CQ_RECONNECT"});await settle(job);
+ assert.deepEqual(m.messages,[[1,"CQ_PING",true],[2,"CQ_PING",true],[3,"CQ_PING",true],[4,"CQ_PING",false]]);
+ assert.equal(job.reloaded,0);
+});
+test("frozen tabs do not count as running, thaw requests a fresh reading",async()=>{
+ const m=mock(fast);m.tabs.splice(1);await m.status(1,"working");
+ const tab=m.tabs[0];tab.frozen=true;m.chrome.tabs.onUpdated.fn(1,{frozen:true},tab);
+ assert.equal((await m.get()).tabs[0].status,"unknown");assert.equal(m.messages.length,0);
+ tab.frozen=false;m.chrome.tabs.onUpdated.fn(1,{frozen:false},tab);
+ assert.equal(m.messages[0][1].type,"CQ_PROBE");
+ await m.status(1,"done");assert.equal((await m.get()).tabs[0].status,"done");
+});

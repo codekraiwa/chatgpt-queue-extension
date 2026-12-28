@@ -199,6 +199,30 @@ with sync_playwright() as pw:
     work.wait_for_function("sent.length===2",polling=50,timeout=18000)
     assert sent(work)[1][1]=='QUEUE-OK' and work.evaluate("window.delay")>=8000
     print('PASS Worked + Copy + feedback, badge removed, 12.5s gap, Run Next, resumed work, terminal status, one send at',work.evaluate("window.delay"),'ms')
+    # The active item is locked even after its tools stop. It should show
+    # review, never Running. Simulate a previous tool still animating.
+    work.wait_for_function("document.querySelectorAll('article').length===7")
+    work.evaluate("""()=>{
+      const past=document.querySelectorAll('article')[1];
+      const tool=document.createElement('div');tool.dataset.testid='tool-progress';
+      past.append(tool);tool.textContent='Running old job';
+      window.clock=setInterval(()=>tool.textContent='Running '+performance.now(),300);
+      const playback=document.createElement('button');playback.dataset.testid='stop-reading-button';
+      playback.textContent='Stop reading aloud';document.body.append(playback);
+    }""")
+    expect(work.locator('#cq-list')).to_contain_text('Check answer',timeout=16000)
+    assert 'Running' not in work.inner_text('#cq-list')
+    assert not work.title().startswith('🔄') and len(sent(work))==2
+    expect(work.locator('#cq-verify')).to_be_visible()
+    work.evaluate("""()=>{
+      document.querySelector('article:last-of-type').dataset.turnStatus='completed';
+    }""")
+    expect(work.locator('#cq-list')).to_be_empty(timeout=15000)
+    work.wait_for_function("""Object.entries(sessionStorage).some(([k,v])=>
+        k.startsWith('cq_extension_state_v2_tab_') && JSON.parse(v).doneUnread && !JSON.parse(v).startedAt)""")
+    assert len(sent(work))==2
+    work.evaluate('clearInterval(clock)')
+    print('PASS older tool timer and Stop reading ignored, queued row moved from review to done without resending')
     # Exercise the new controls using only the intercepted pages.
     panel.bring_to_front()
     panel.click("#device-link")

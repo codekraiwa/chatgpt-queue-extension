@@ -14,7 +14,7 @@
   let hidden=false,activeOnly=false,editing=null,settings=false,pausedDraw=false,mini=false;
   let pos=null,locked=false,sound=true;
   let message="", deviceSync={};
-  const labels={stale:"Last seen",working:"Working",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
+  const labels={stale:"Last seen",working:"Working",verifying:"Checking",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
     attention:"Attention",error:"Error",stopped:"Stopped",idle:"Idle",queued:"Queued",
     paused:"Paused",sending:"Sending",unknown:"Offline"};
   const key=t=>t.route?.startsWith("conversation:")?t.route:"tab-"+t.tabId;
@@ -67,7 +67,7 @@
     .state{font-size:11px;color:var(--c);font-weight:550;white-space:nowrap}
     .row{--c:var(--muted)}
     .working,.sending,.queued{--c:var(--blue)}.done{--c:var(--accent)}
-    .attention,.pending,.retry,.paused,.draft{--c:var(--warn)}.error,.stopped{--c:var(--red)}
+    .verifying,.attention,.pending,.retry,.paused,.draft{--c:var(--warn)}.error,.stopped{--c:var(--red)}
     time{font-variant-numeric:tabular-nums}
     footer{border-top:1px solid var(--line);padding:5px 7px;font-size:11px;color:var(--muted);justify-content:space-between}
     .box{padding:6px;display:grid;gap:7px}.line{justify-content:space-between;flex-wrap:wrap}
@@ -176,7 +176,7 @@
   }
   function entry(t){
     const s=status(t),row=node("div",null,"row "+s+(t.active?" current":""));
-    const label=labels[s]||"Idle",detail=t.phase&&s==="working"?t.phase:label;
+    const label=labels[s]||"Idle",detail=t.phase&&s==="working"?t.phase:s==="attention"&&t.phase==="Check final answer"?"Check answer":label;
     const go=button("",t.remote?"Open here · "+t.device+" · "+name(t)+" · "+new Date(t.updatedAt).toLocaleTimeString():name(t)+" · "+label+" · Tab "+t.tabId,
       ()=>api(t.remote?{type:"CQ_OPEN_REMOTE",route:t.route}:{type:"CQ_FOCUS_TAB",tabId:t.tabId}),"go");
     const note=node("span",detail,"state");

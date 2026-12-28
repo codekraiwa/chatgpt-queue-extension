@@ -3,7 +3,7 @@ function createDeviceSync(chrome, getLocalRows, changed) {
   const {local,sync}=chrome.storage;
   const DEVICE="cqDevice", LIVE="cqLive2.", GROUP="cqGroup2.", VIEW="cqView2.";
   const ALARM="cq-device-heartbeat", MAX_AGE=86400000, STALE=360000;
-  const statuses=["working","done","idle","paused","queued","attention","stopped","retry","error","draft","sending"];
+  const statuses=["working","verifying","done","idle","paused","queued","attention","stopped","retry","error","draft","sending"];
   const valid=k=>typeof k==="string" && /^conversation:[A-Za-z0-9_-]{1,100}$/.test(k);
   const clean=(s,len)=>typeof s==="string"?s.trim().slice(0,len):"";
   const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -40,7 +40,7 @@ function createDeviceSync(chrome, getLocalRows, changed) {
   function packet(rows,cfg,now){
     const pack={name:cfg.name,at:now,rows:[],omitted:0};
     const seen=new Set();
-    const priority=s=>["working","sending","attention","error","retry","paused","queued","done","draft","stopped","idle"].indexOf(s);
+    const priority=s=>["working","sending","attention","verifying","error","retry","paused","queued","done","draft","stopped","idle"].indexOf(s);
     const ordered=rows.filter(t=>!t.privateTab && valid(t.route) && statuses.includes(t.status))
       .sort((a,b)=>priority(a.status)-priority(b.status));
     let size=bytes(pack)+140;

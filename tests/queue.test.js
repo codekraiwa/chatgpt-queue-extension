@@ -32,7 +32,7 @@ function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
     uploadImages=async records=>{attach(records.length);await sleep(1000)};
     ownerTabId=owner;queueReady=true;state=loadState();ensureSafeRestoredState();
     generationState=state.startedAt?"working":"idle";
-    globalThis.api={verifyAnswer,manualStart,interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
+    globalThis.api={activeLabel:()=>activeLabel(),prefix:desiredTabPrefix,icon:faviconState,verifyAnswer,manualStart,interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
       clearQueue,removeQueueItem,moveQueueItem,resumeQueue,newChatQueue,currentStatus,
       get state(){return state},get token(){return routeToken},get route(){return conversationKey},
       add(text,images=[]){state.queue.push({id:crypto.randomUUID(),text,images});saveState();}};
@@ -49,7 +49,7 @@ function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
   async function finish(){
     busy=true;api.updateGenerationState();assert.equal(api.currentStatus(),"working");
     turn={final:true,userId:"u"+now,id:String(now),signature:String(now)};busy=false;api.updateGenerationState();advance(7999);api.updateGenerationState();
-    assert.equal(api.currentStatus(),"working");advance(1);api.updateGenerationState();
+    assert.equal(api.currentStatus(),"verifying");advance(1);api.updateGenerationState();
     await new Promise(setImmediate);advance(4000);
   }
   return {api,editor,busy:v=>busy=v,turn:v=>turn=v,sent,store,images,wait,advance,finish,issue:v=>issue=v,
@@ -247,4 +247,29 @@ test("renewed tool activity revokes a manual confirmation",async()=>{
  const t=await running("manual");await observe(t,progress,12000);
  t.api.verifyAnswer({isTrusted:true});t.busy(true);t.api.updateGenerationState();t.busy(false);
  await observe(t,progress,42000);
+});
+
+test("without a queue an ambiguous Work answer can be reviewed and marked done",async()=>{
+ const t=tab(),q=t.api;
+ q.manualStart();t.busy(true);q.updateGenerationState();t.busy(false);
+ await observe(t,progress,9000);
+ assert.equal(q.currentStatus(),"attention");
+ q.verifyAnswer({isTrusted:true});
+ await observe(t,progress,8000);
+ assert.equal(q.currentStatus(),"done");
+ assert.equal(q.state.startedAt,0);assert.equal(t.sent.length,0);
+});
+test("the FIFO lock stays while the status and row change from Running to review",async()=>{
+ const t=await running("queued"),q=t.api;
+ const id=q.state.activeQueueItemId;
+ await observe(t,progress,2000);
+ assert.equal(q.currentStatus(),"verifying");
+ assert.equal(q.activeLabel(),"Checking");
+ await observe(t,progress,10000);
+ assert.equal(q.currentStatus(),"attention");
+ assert.equal(q.activeLabel(),"Check answer");assert.equal(q.state.activeQueueItemId,id);
+ assert.ok(!q.prefix().includes("🔄"));assert.notEqual(q.icon(),"working");
+ t.busy(true);q.updateGenerationState();
+ assert.equal(q.activeLabel(),"Running");assert.equal(q.currentStatus(),"working");
+ t.busy(false);await confirmAuto(t);
 });

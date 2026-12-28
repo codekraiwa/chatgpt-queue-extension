@@ -464,7 +464,7 @@ function forget(id) {
 }
 chrome.tabs.onUpdated.addListener((id,change,tab) => {
   if (!tabState.has(id) && !tab.url?.startsWith("https://chatgpt.com/")) return;
-  if (change.discarded || change.status === "loading" || change.url) {
+  if (change.discarded || change.frozen || change.status === "loading" || change.url) {
     const prev=tabState.get(id);
     if(prev?.startedAt && prev.route?.startsWith("conversation:") && prev.url===tab.url && !change.discarded){
       reloadTimers.set(id,{start:prev.startedAt,route:prev.route,at:Date.now()});
@@ -482,7 +482,7 @@ async function snapshot() {
   const [tabs,win] = await Promise.all([chrome.tabs.query({url:"https://chatgpt.com/*"}),chrome.windows.getLastFocused()]);
   return {ok:true,activity,job:maintenance?.quiet?null:maintenance,tabs:tabs.map(tab=>{
     const row=tabState.get(tab.id);
-    const valid=row && !tab.discarded && new URL(row.url).pathname===new URL(tab.url).pathname;
+    const valid=row && !tab.frozen && !tab.discarded && new URL(row.url).pathname===new URL(tab.url).pathname;
     return {...(valid ? row : {title:tab.title,status:"unknown",queueCount:0}),tabId:tab.id,
       active:tab.active && tab.windowId===win.id,windowId:tab.windowId};
   })};
@@ -490,7 +490,7 @@ async function snapshot() {
 const devices=createDeviceSync(chrome,async()=>{
   await ready;
   const tabs=await chrome.tabs.query({url:"https://chatgpt.com/*"});
-  return tabs.filter(t=>!t.incognito&&!t.discarded&&!t.pendingUrl&&t.status==="complete"&&t.url&&
+  return tabs.filter(t=>!t.incognito&&!t.frozen&&!t.discarded&&!t.pendingUrl&&t.status==="complete"&&t.url&&
     tabState.get(t.id)?.url===t.url).map(t=>tabState.get(t.id));
 },invalidate);
 
@@ -553,7 +553,9 @@ async function runPass(job,protect,only){
   }
 }
 async function reconnect(t,job){
-  const ping=await chrome.tabs.sendMessage(t.id,{type:"CQ_PING",report:!tabState.has(t.id)},
+  const row=tabState.get(t.id);
+  const report=!row || row.url!==t.url || ["working","sending","verifying","attention"].includes(row.status);
+  const ping=await chrome.tabs.sendMessage(t.id,{type:"CQ_PING",report},
     {frameId:0}).catch(()=>null);
   if(ping?.version===chrome.runtime.getManifest().version)return "connected";
   if(job.stop)return "skipped";

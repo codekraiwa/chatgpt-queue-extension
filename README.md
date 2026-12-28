@@ -10,6 +10,12 @@ Prompt & Leave, ChatGPT Queue is a lightweight Chrome extension that adds a reli
 
 It is designed for people who keep several ChatGPT conversations running at once and do not want to babysit every response.
 
+## 2.2.2 · Accurate activity and queue labels
+
+Running tracks active work. **Checking** means the response is being verified and the queue is still locked. **Attention → Check answer** means the page has no conclusive end marker. Open Queue in the chat, inspect the answer and all tool steps and use **Confirm finished…** only if finished. This is available even when no prompt is queued. Renewed activity cancels verification. A stale progress widget or timer before the latest user request and audio playback controls no longer count as generation.
+
+**Reconnect tabs** asks connected busy tabs for a fresh status without reloading pages. Frozen tabs are excluded from live counts and new device snapshots. Neither elapsed time nor a status label alone can authorize a send.
+
 ## 2.2.1 · Reconnect without reloading
 
 Install or update the extension once. It checks open local ChatGPT tabs in sequence, attaches missing scripts to loaded pages and leaves sleeping tabs alone. **Reconnect tabs** in the side panel and ↻ on the floating panel repeat this check without navigation. Keep a single copy enabled. Back up pending prompts and attachments before updating. A recovered queue with items is paused for review. An old queue editor containing unsaved text or previews is skipped. Save its contents before clearing it and reconnecting.
@@ -214,7 +220,7 @@ Chrome may also suspend or discard background tabs under heavy memory pressure. 
 
 ## Current version
 
-**v2.2.1**
+**v2.2.2**
 
 Current focus:
 
