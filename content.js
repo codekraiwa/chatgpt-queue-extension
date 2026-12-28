@@ -1,6 +1,17 @@
 (() => {
   "use strict";
 
+  if(globalThis.__cqRuntime===chrome.runtime)return;
+  if(globalThis.__cqReconnect && (document.querySelector("#cq-input")?.value ||
+      document.querySelector("#cq-draft")?.childElementCount || document.querySelector("#cq-file")?.files?.length))return;
+  globalThis.__cqRuntime=chrome.runtime;
+  const CQTurn=globalThis.CQTurn;
+  const reattached=!!globalThis.__cqReconnect;
+  if(reattached){
+    for(const id of ["cq-extension-panel","cq-extension-header","cq-multichat"])
+      document.getElementById(id)?.remove();
+  }
+
   const CFG = {
     settleMs: 8000,
     fallbackCheckMs: 2000,
@@ -142,7 +153,7 @@
   }
 
   function syncConversation() {
-    if (!queueReady) return false;
+    if (!chrome.runtime?.id || !queueReady) return false;
     const next = conversationFromUrl();
     if (next === conversationKey) return true;
 
@@ -249,6 +260,10 @@
       conversationKey = conversationFromUrl();
       queueReady = true;
       state = loadState();
+      if(reattached && state.queue.length){
+        state.queueBlocked=true;
+        persistState();
+      }
       ensureSafeRestoredState();
       generationState=state.startedAt?"working":"idle";
       baseline=state.priorId?{id:state.priorId}:null;
@@ -1270,7 +1285,16 @@
     composerObserver.observe(root, { subtree:true, childList:true, attributes:true, attributeFilter:["disabled","aria-label","data-testid","data-streaming","data-is-streaming"] });
   }
 
-  setInterval(() => {
+  const pollTimer=setInterval(() => {
+    if(!chrome.runtime?.id){
+      clearInterval(pollTimer);
+      clearInterval(headerTimer);
+      clearInterval(faviconAnimationTimer);
+      titleObserver?.disconnect();
+      composerObserver?.disconnect();
+      transcriptObserver?.disconnect();
+      return;
+    }
     if (!syncConversation()) return;
     updateGenerationState();
     if (generationState === "idle" && state.queue.length) maybeRunQueue();
@@ -1569,7 +1593,8 @@
     headerButton.textContent=state.queue.length?`Queue ${state.queue.length}`:"Queue";
   }
 
-  setInterval(()=>{
+  const headerTimer=setInterval(()=>{
+    if(!chrome.runtime?.id)return;
     if(!headerButton||!headerButton.isConnected)ensureHeaderButton();
     else updateHeaderButton();
   },CFG.headerCheckMs);
@@ -1608,7 +1633,7 @@
   function togglePanel(){createPanel();panel.style.display=(!panel.style.display||panel.style.display==="none")?"block":"none";render();}
 
   function mayReload(msg){
-    if(!queueReady || msg.url!==location.href || (msg.token && msg.token!==routeToken) ||
+    if(!queueReady || !document.hidden || msg.url!==location.href || msg.token!==routeToken ||
        conversationFromUrl()!==conversationKey || document.readyState!=="complete" ||
        sending || submittingQueuedPrompt || accepting.size || state.activeQueueItemId ||
        state.queue.length || state.queueBlocked || state.startedAt || state.stopped ||
@@ -1620,6 +1645,11 @@
       (turn.final && hasFinish(turn) && turn.signature===confirmed));
   }
   chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
+    if(msg.type==="CQ_PING"){
+      sendResponse({version:chrome.runtime.getManifest().version});
+      if(msg.report && syncConversation())reportStatus();
+      return;
+    }
     if(msg.type==="CQ_SAFE_RELOAD"){
       const ok=mayReload(msg);
       sendResponse({ok});

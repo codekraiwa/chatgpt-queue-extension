@@ -24,11 +24,14 @@
       <button id="new" title="New chat">＋ Chat</button>
     </div>
     <div class="tools device-tools">
-      <button id="reload-all" title="Reload idle ChatGPT tabs across local windows">↻ Refresh all tabs</button>
+      <button id="reconnect" title="Reconnect tabs without reloading pages">↻ Reconnect tabs</button>
       <button id="device-link">Device sync · Off</button>
     </div>
     <output id="reload-result" role="status"></output>
-    <button id="reload-old" hidden>Review disconnected tabs</button>
+    <button id="stop-pass" hidden>Stop</button>
+    <details id="repair"><summary>Page recovery</summary>
+      <button id="reload-all">Reload idle tabs one by one</button>
+    </details>
     <nav id="filters"></nav>
     <div class="tools sub">
       <select aria-label="Group chats" id="group"><option value="project">By space</option><option value="window">By window</option><option value="none">Priority</option></select>

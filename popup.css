@@ -211,10 +211,12 @@ dialog label:has([type=checkbox]){display:block}
 .entry[data-state="stopped"]{--dot:#ff9999}
 
 .device-tools button{flex:1;padding:6px 3px;font-size:11px;font-weight:550}
-#reload-all{color:#84e3c0;background:#20372f}
+#reconnect{color:#84e3c0;background:#20372f}
 #reload-result:empty{display:none}
 #reload-result,#sync-result{color:#afc7be;overflow-wrap:anywhere;font-size:11px}
-#reload-old{color:var(--amber)}
+#stop-pass,#reload-all{color:var(--amber)}
+#repair summary{cursor:pointer;font-size:11px;color:#afc7be;margin:4px 0}
+#stop-pass[hidden]{display:none}
 .remote .detail{overflow-wrap:anywhere}
 .remote{border-left:2px solid #6599df}
 #device-name{min-width:0;width:55%}

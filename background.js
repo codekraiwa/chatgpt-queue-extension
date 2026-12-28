@@ -244,14 +244,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     openLocal(msg.route).then(()=>sendResponse({ok:true}),()=>sendResponse({ok:false}));
     return true;
   }
-  if(msg.type==="CQ_RELOAD_ALL"){
-    if(sender.tab?.incognito)return;
+  if(["CQ_RECONNECT","CQ_SLOW_RELOAD","CQ_STOP_PASS"].includes(msg.type)){
     const panel=sender.url===chrome.runtime.getURL("popup.html");
-    if(!panel && !sender.tab?.url?.startsWith("https://chatgpt.com/"))return;
-    const options={includeDisconnected:panel && msg.includeDisconnected===true,
-      protect:panel?msg.protect:null,source:sender.tab?.id};
-    reloadAll(options).then(sendResponse,()=>sendResponse({ok:false}));
-    return true;
+    if(sender.tab?.incognito || (!panel && !(msg.type==="CQ_RECONNECT" &&
+       sender.tab?.url?.startsWith("https://chatgpt.com/"))))return;
+    if(msg.type==="CQ_STOP_PASS"){
+      if(maintenance?.running)maintenance.stop=true;
+      sendResponse({ok:true,job:maintenance});
+    }else sendResponse(msg.type==="CQ_RECONNECT"?startPass("connect"):startPass("reload",msg.protect));
+    return;
   }
   if (msg.type === "CQ_QUICK") {
     if (sender.tab?.url?.startsWith("https:") || sender.url !== chrome.runtime.getURL("popup.html")) return;
@@ -344,6 +345,12 @@ chrome.notifications.onClosed.addListener(id => {
 chrome.tabs.onActivated.addListener(activeInfo => {
   invalidate();
   clearNotificationsForTab(activeInfo.tabId, true);
+  ready.then(async()=>{
+    const id=activeInfo.tabId;
+    if(tabState.has(id) || maintenance?.running)return;
+    const tab=await chrome.tabs.get(id).catch(()=>null);
+    if(eligible(tab) && !tabState.has(id))startPass("connect",null,id);
+  });
 });
 
 chrome.windows.onFocusChanged.addListener(windowId => {
@@ -456,18 +463,19 @@ chrome.tabs.onUpdated.addListener((id,change,tab) => {
       reloadTimers.set(id,{start:prev.startedAt,route:prev.route,at:Date.now()});
     } else if(change.url || change.discarded)reloadTimers.delete(id);
     forget(id);
-    chrome.tabs.sendMessage(id,{type:"CQ_PROBE"}).catch(()=>{});
   }
+  if(eligible(tab) && (change.url || change.status==="complete" || change.frozen===false))
+    chrome.tabs.sendMessage(id,{type:"CQ_PROBE"}).catch(()=>{});
+  if(change.frozen===false && eligible(tab) && !tabState.has(id))startPass("connect",null,id);
 });
 
 
 async function snapshot() {
   await ready;
   const [tabs,win] = await Promise.all([chrome.tabs.query({url:"https://chatgpt.com/*"}),chrome.windows.getLastFocused()]);
-  return {ok:true,activity,tabs:tabs.map(tab=>{
+  return {ok:true,activity,job:maintenance?.quiet?null:maintenance,tabs:tabs.map(tab=>{
     const row=tabState.get(tab.id);
     const valid=row && !tab.discarded && new URL(row.url).pathname===new URL(tab.url).pathname;
-    if(!valid && !tab.discarded) chrome.tabs.sendMessage(tab.id,{type:"CQ_PROBE"}).catch(()=>{});
     return {...(valid ? row : {title:tab.title,status:"unknown",queueCount:0}),tabId:tab.id,
       active:tab.active && tab.windowId===win.id,windowId:tab.windowId};
   })};
@@ -489,43 +497,101 @@ async function openLocal(route){
   }else await chrome.tabs.create({url:"https://chatgpt.com/c/"+route.slice(13)});
 }
 
-let reloading=false;
-async function reloadAll({includeDisconnected=false,protect,source}={}){
-  if(reloading)return {ok:false};
-  reloading=true;
-  try{
-    await ready;
-    const tabs=await chrome.tabs.query({url:"https://chatgpt.com/*"});
-    async function one(t){
-      if(!t.url?.startsWith("https://chatgpt.com/") || t.incognito || t.pendingUrl ||
-         t.discarded || t.status!=="complete" || t.id===protect || t.audible)return "protected";
-      const row=tabState.get(t.id);
-      if(includeDisconnected && row)return "protected";
-      if(row && (row.url!==t.url || row.queueCount || row.paused || !["idle","done"].includes(row.status)))return "protected";
-      try{
-        const reply=await chrome.tabs.sendMessage(t.id,{type:"CQ_SAFE_RELOAD",url:t.url,token:row?.token},
-          row?.documentId?{documentId:row.documentId}:{frameId:0});
-        return reply?.ok?"reloaded":"protected";
-      }catch{
-        // Only unconnected pages from before installation can be explicitly
-        // reloaded. Never override a known tab's refusal or stale document.
-        if(row || tabState.has(t.id))return "protected";
-        if(!includeDisconnected)return "disconnected";
-        try{
-          const live=await chrome.tabs.get(t.id);
-          if(live.url!==t.url || live.pendingUrl || live.discarded || live.audible ||
-             live.status!=="complete" || tabState.has(t.id))return "protected";
-          await chrome.tabs.reload(t.id);return "reloaded";
-        }catch{return "disconnected";}
+// A single worker owns both actions across all windows. A lost worker cannot
+// resume a destructive pass. Completion requires a new document and live status.
+let maintenance=null;
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function eligible(t){
+  return t?.url?.startsWith("https://chatgpt.com/") && !t.incognito &&
+    !t.pendingUrl && !t.frozen && !t.discarded && t.status==="complete";
+}
+function progress(job){
+  if(!job.quiet)chrome.runtime.sendMessage({type:"CQ_PROGRESS",job}).catch(()=>{});
+}
+function startPass(mode,protect,only){
+  if(maintenance?.running)return {ok:false,job:maintenance};
+  const job=maintenance={mode,running:true,quiet:only!=null,total:0,checked:0,
+    repaired:0,connected:0,reloaded:0,skipped:0,failed:0,stop:false};
+  runPass(job,protect,only).catch(()=>{job.error="Pass interrupted";}).finally(()=>{
+    job.running=false;
+    progress(job);
+    if(!job.quiet)invalidate();
+  });
+  return {ok:true,job};
+}
+async function runPass(job,protect,only){
+  await ready;
+  const tabs=only==null ? await chrome.tabs.query({url:"https://chatgpt.com/*"}) :
+    [await chrome.tabs.get(only)];
+  job.total=tabs.length;
+  // Restore the visible monitor first. Hidden documents are attached serially.
+  if(job.mode==="connect")tabs.sort((a,b)=>Number(b.active)-Number(a.active));
+  progress(job);
+  for(const t of tabs){
+    if(job.stop)break;
+    let outcome="skipped";
+    if(eligible(t) && t.id!==protect){
+      const live=await chrome.tabs.get(t.id).catch(()=>null);
+      if(job.stop)break;
+      if(eligible(live) && live.url===t.url){
+        outcome=job.mode==="connect" ? await reconnect(live,job) : await reloadIdle(live,job);
       }
     }
-    const results=await Promise.all(tabs.filter(t=>t.id!==source).map(one));
-    const caller=tabs.find(t=>t.id===source);
-    if(caller)results.push(await one(caller));
-    const count=k=>results.filter(v=>v===k).length;
-    return {ok:true,reloaded:count("reloaded"),skipped:count("protected"),disconnected:count("disconnected")};
-  }finally{reloading=false;}
+    job[outcome]++;
+    job.checked++;
+    if(job.checked%10===0 || outcome==="repaired" || outcome==="reloaded")progress(job);
+    if(job.error || job.stop || job.checked===job.total)break;
+    if(outcome==="repaired")await delay(1200);
+    if(outcome==="reloaded")await delay(5000);
+  }
 }
+async function reconnect(t,job){
+  const ping=await chrome.tabs.sendMessage(t.id,{type:"CQ_PING",report:!tabState.has(t.id)},
+    {frameId:0}).catch(()=>null);
+  if(ping?.version===chrome.runtime.getManifest().version)return "connected";
+  if(job.stop)return "skipped";
+  try{
+    // Check the isolated world again in case static injection raced the ping.
+    // Don't remove old queue UI with unsaved text or image previews.
+    const [check]=await chrome.scripting.executeScript({target:{tabId:t.id},args:[t.url],
+      func:url=>{
+        if(globalThis.__cqRuntime===chrome.runtime)return "connected";
+        if(location.href!==url || document.readyState!=="complete" ||
+           document.querySelector("#cq-input")?.value || document.querySelector("#cq-draft")?.childElementCount ||
+           document.querySelector("#cq-file")?.files?.length)return "skipped";
+        globalThis.__cqReconnect=true;
+        return "attach";
+      }});
+    if(check?.result==="connected")return "connected";
+    if(job.stop || check?.result!=="attach" || !check.documentId)return "skipped";
+    await chrome.scripting.executeScript({target:{tabId:t.id,documentIds:[check.documentId]},
+      files:chrome.runtime.getManifest().content_scripts[0].js});
+    const result=await chrome.tabs.sendMessage(t.id,{type:"CQ_PING"},{documentId:check.documentId});
+    return result?.version===chrome.runtime.getManifest().version?"repaired":"failed";
+  }catch{return "failed";}
+}
+async function reloadIdle(t,job){
+  const row=tabState.get(t.id);
+  if(t.active || t.audible || !row?.documentId || !row.token || row.url!==t.url ||
+     row.queueCount || row.paused || !["idle","done"].includes(row.status))return "skipped";
+  // A missing reply might mean the navigation already started. Never proceed
+  // to a second reload without positive confirmation of the first.
+  const reply=await chrome.tabs.sendMessage(t.id,{type:"CQ_SAFE_RELOAD",url:t.url,token:row.token},
+    {documentId:row.documentId}).catch(()=>null);
+  if(reply?.ok===false)return "skipped";
+  for(let i=0;i<45;i++){
+    await delay(1000);
+    const live=await chrome.tabs.get(t.id).catch(()=>null);
+    const fresh=tabState.get(t.id);
+    if(!live || live.url!==t.url || live.discarded || live.frozen)break;
+    if(eligible(live) && fresh?.url===t.url && fresh.documentId && fresh.documentId!==row.documentId &&
+       fresh.token && fresh.token!==row.token)return "reloaded";
+  }
+  job.error="Page did not reconnect. Stopped for safety";
+  return "failed";
+}
+chrome.runtime.onInstalled.addListener(()=>startPass("connect"));
+chrome.runtime.onStartup.addListener(()=>startPass("connect"));
 async function enqueue(msg) {
   await ready;
   const r=tabState.get(msg.tabId);

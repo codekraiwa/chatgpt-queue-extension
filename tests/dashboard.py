@@ -1,8 +1,18 @@
 """Run with Python Playwright and Chromium. All HTTPS requests are intercepted."""
 from pathlib import Path
+import tempfile, shutil, json
 from playwright.sync_api import sync_playwright, expect
 
 root = Path(__file__).resolve().parents[1]
+# Leave two intercepted fixtures without a static receiver, like pre-install tabs.
+tmp=tempfile.TemporaryDirectory()
+testing=Path(tmp.name)
+for src in root.iterdir():
+    if src.is_file() and src.suffix in ('.js','.html','.css','.png'): shutil.copy(src,testing)
+manifest=json.loads((root/'manifest.json').read_text())
+manifest['content_scripts'][0]['exclude_matches']=['https://chatgpt.com/c/Offline*']
+(testing/'manifest.json').write_text(json.dumps(manifest))
+root=testing
 fixture = """<!doctype html><meta charset=utf-8><title>CHAT</title>
 <header style="text-align:right;height:48px"><button aria-label="Share">Share</button></header>
 <nav><a href="/g/g-p-123-business/project">Business</a></nav>
@@ -211,6 +221,16 @@ with sync_playwright() as pw:
     expect(panel.locator('.group')).to_contain_text('Warehouse')
     assert panel.evaluate("document.body.scrollWidth<=innerWidth")
     panel.get_by_role('button',name='All',exact=True).click()
+    for old in list(ctx.pages):
+        if old.url.startswith('https://chatgpt.com/'): old.close()
+    offline=chat('/c/OfflineOne')
+    offline.fill('#prompt-textarea','UNSENT')
+    offline.evaluate('window.probe=true')
+    old_draft=chat('/c/OfflineTwo')
+    old_draft.evaluate("""()=>{
+      const panel=document.createElement('div');panel.id='cq-extension-panel';
+      panel.innerHTML='<textarea id="cq-input">KEEP</textarea>';document.body.append(panel);
+    }""")
     idle_page=chat('/c/RefreshMe')
     protected=chat('/c/ProtectMe')
     protected.fill('#prompt-textarea','DRAFT-KEEP')
@@ -219,9 +239,24 @@ with sync_playwright() as pw:
     panel.bring_to_front()
     panel.wait_for_timeout(11000)
     panel.on('dialog',lambda d:d.accept())
+    panel.click('#reconnect')
+    expect(panel.locator('#reload-result')).to_contain_text('1 restored',timeout=12000)
+    expect(panel.locator('#reconnect')).to_be_enabled(timeout=8000)
+    expect(offline.locator('#cq-multichat')).to_have_count(1)
+    assert offline.evaluate("window.probe && editor.value==='UNSENT' && !sent.length")
+    assert old_draft.input_value('#cq-input')=='KEEP'
+    panel.click('#reconnect')
+    expect(panel.locator('#reload-result')).to_contain_text('0 restored')
+    expect(panel.locator('#reconnect')).to_be_enabled()
+    assert idle_page.evaluate('window.probe')
+    expect(offline.locator('#cq-multichat')).to_have_count(1)
+    print('PASS reconnect missing receiver, no navigation, repeat click, unsaved editor preserved')
+    panel.click('#repair summary')
     panel.click('#reload-all')
-    expect(panel.locator('#reload-result')).to_contain_text('refreshed')
+    expect(panel.locator('#reload-result')).to_contain_text('1 refreshed',timeout=12000)
     idle_page.wait_for_function('!window.probe')
+    assert offline.evaluate("window.probe && editor.value==='UNSENT' && !sent.length")
+    assert old_draft.input_value('#cq-input')=='KEEP'
     assert protected.evaluate("window.probe && editor.value==='DRAFT-KEEP'")
     print("PASS opt-in sync, hidden titles, remote group, no remote queue, refresh, draft preserved",panel.inner_text('#reload-result'))
     ctx.close()

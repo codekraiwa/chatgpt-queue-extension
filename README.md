@@ -10,9 +10,13 @@ Prompt & Leave, ChatGPT Queue is a lightweight Chrome extension that adds a reli
 
 It is designed for people who keep several ChatGPT conversations running at once and do not want to babysit every response.
 
-## 2.2.0 · Device sync and Refresh all tabs
+## 2.2.1 · Reconnect without reloading
 
-Refresh all tabs is available in the side panel and at the top of the floating monitor. It checks local ChatGPT tabs across windows. Tabs with active work, queues, drafts, uploads, incomplete responses, or uncertain status stay open. Review disconnected tabs separately in the side panel after an upgrade. This optional second pass cannot inspect old tabs. Check them for unsaved work first. The small refresh action beside Settings only updates the list.
+Install or update the extension once. It checks open local ChatGPT tabs in sequence, attaches missing scripts to loaded pages and leaves sleeping tabs alone. **Reconnect tabs** in the side panel and ↻ on the floating panel repeat this check without navigation. Keep a single copy enabled. Back up pending prompts and attachments before updating. A recovered queue with items is paused for review. An old queue editor containing unsaved text or previews is skipped. Save its contents before clearing it and reconnecting.
+
+**Page recovery → Reload idle tabs one by one** is optional. It requires confirmation, skips foreground, disconnected, busy, sleeping and unverified tabs and checks drafts and queues again in the target document. It waits for a different document with fresh status and a completed load, then waits another five seconds. Failure to reconnect within 45 seconds stops the pass. **Stop** cancels remaining tabs. It cannot undo an in-progress navigation. The extension never forces a disconnected tab to reload. This limits concurrent loads but does not impose a browser memory limit.
+
+## Device sync
 
 Device sync is optional. Choose **Device sync → Sync status & groups**, name this browser and select **Save device sync** on each trusted desktop Chrome profile. Use the same Google account with extension synchronization enabled and the same extension ID. Do not enable it on shared profiles or across different ChatGPT accounts. The extension does not verify that the ChatGPT logins match.
 
@@ -29,7 +33,7 @@ Once Work activity is detected, automatic continuation requires Copy plus an exp
 
 If the latest answer has Copy but lacks enough evidence, open **Queue** and look for **Confirm finished…**. Only confirm once the final answer is present and all tasks have finished. Review applies to that answer only. A changed answer or renewed work revokes it. **Run Next** cannot bypass this check. When Copy or the response itself is missing, the queue stays on hold. On recovery, check for already sent items and remove those before resuming.
 
-Upgrade from 2.1.0 after finishing or backing up pending items. Replace the files in the existing extension directory, click Reload in `chrome://extensions`, then refresh all ChatGPT tabs. Keep one copy enabled per browser profile. The manifest key and permissions are unchanged.
+For unpacked updates, replace files in the same folder and select Reload once on the extension in `chrome://extensions`. The extension ID stays the same. The new scripting permission is used only for recovery on chatgpt.com.
 
 ## V2.1 floating monitor
 
@@ -37,7 +41,7 @@ The draggable panel sits on ChatGPT pages and lists ChatGPT tabs across windows 
 
 Project grouping is automatic where the page exposes the project. Click a heading to fold it. The lock freezes organization and positioning. **Undo** restores the last organization change made in the float, including **Reset layout**. Settings offer Auto, Light, Dark or Sand, opacity, compact mode and local sound. The original side panel remains available.
 
-Working, Done, Draft, Pending, Retry, Attention, Error, Stopped and Idle are supplemented by Queued, Sending, Paused and Reload tab. A timer follows a working chat through a same-tab reload. Named phases depend on the visible UI. Retry, approval, cancellation, failure, or an interrupted send require review. Check whether the message was delivered before removing an already-sent queue item and selecting Run Next.
+Working, Done, Draft, Pending, Retry, Attention, Error, Stopped and Idle are supplemented by Queued, Sending, Paused and Offline. A timer follows a working chat through a same-tab reload. Named phases depend on the visible UI. Retry, approval, cancellation, failure, or an interrupted send require review. Check whether the message was delivered before removing an already-sent queue item and selecting Run Next.
 
 ### When can the next prompt run?
 
@@ -46,13 +50,13 @@ A disappearing Stop button, a quiet interval, or “Worked” alone never comple
 ### Another computer
 
 1. Back up unfinished items, let active work finish and disable old copies before loading this folder. The bundled public manifest key gives unpacked builds a stable ID and may change the ID from an older install. Local preferences and history from the previous ID do not migrate automatically.
-2. On each device open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select the extracted folder containing `manifest.json`. Refresh ChatGPT tabs. Compare the extension IDs. Future updates with the same ID can use Reload after replacing the files.
+2. On each device open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select the extracted folder containing `manifest.json`. Wait for automatic reconnection. Compare the extension IDs. Future updates with the same ID can use Reload after replacing the files.
 3. Use the same Chrome profile account and enable sync for extensions. Chrome sync storage carries appearance, compact mode, opacity and alert preferences where available. Change the theme to check synchronization. If unavailable, settings stay on that computer. Unpacked builds need installation and updates on each computer.
 4. Turn on Device sync separately on each computer to share status and organization. Installing an unpacked folder does not distribute the extension. For personal deployment consider a private Chrome Web Store listing with trusted testers. Web Store and unpacked IDs can differ. Use one distribution channel consistently.
 
 ## V2 side panel
 
-Use Chrome 116 or later. Let existing queues finish or copy unfinished prompts before upgrading. Disable the previous copy, load the new folder, then refresh every ChatGPT tab. Never run two copies at once. Queues belong to the tab and conversation. Closing tabs can lose pending work.
+Use Chrome 116 or later. Let existing queues finish or copy unfinished prompts before upgrading. Update the existing folder and reload the extension once. Never run two copies at once. Queues belong to the tab and conversation. Closing tabs can lose pending work.
 
 - Click the toolbar icon to open the side panel. Click a title to focus its tab. Use **≡** for the original queue editor, **＋** to enqueue text or images without switching, and **⋯** to rename, pin, hide or group a chat.
 - Check the destination name, chat ID suffix and tab number before adding. Switching focus leaves this destination fixed. If the tab reloads or changes chat, cancel the stale draft and reselect. Copy your text before canceling.
@@ -142,7 +146,7 @@ The active queued item is locked while it is running. It is removed from the que
 3. Enable **Developer mode**.
 4. Click **Load unpacked**.
 5. Select the repository folder.
-6. Reload any ChatGPT tabs that were already open.
+6. Wait for automatic reconnection or choose **Reconnect tabs**.
 
 The extension currently supports:
 
@@ -195,6 +199,7 @@ The extension requests only the browser permissions needed for queue state, noti
 | Permission | Why it is used |
 | --- | --- |
 | `storage` | Store local settings and optional synchronized metadata |
+| `scripting` | Attach missing local scripts on existing ChatGPT pages |
 | `alarms` | Refresh remote status snapshots while device sync is enabled |
 | `notifications` | Show completion notifications |
 | `sidePanel` | Keep the dashboard open across tabs |
@@ -209,7 +214,7 @@ Chrome may also suspend or discard background tabs under heavy memory pressure. 
 
 ## Current version
 
-**v2.2.0**
+**v2.2.1**
 
 Current focus:
 

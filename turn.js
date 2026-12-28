@@ -1,5 +1,5 @@
 // Content-script only. Never read page application state or treat prose as a completion event.
-const CQTurn = (() => {
+globalThis.CQTurn = (() => {
   const action = 'button[data-testid="copy-turn-action-button"],button[data-testid="good-response-turn-action-button"],button[data-testid="bad-response-turn-action-button"],button[data-testid="regenerate-turn-action-button"]';
   const live = '[data-is-streaming="true"],[data-streaming="true"],[data-message-streaming="true"],[data-testid="thinking-indicator"],[data-testid="agent-progress"],[data-testid="tool-progress"],[data-testid="working-indicator"],[data-testid="streaming-indicator"],.result-streaming';
   const status = '[role="status"],[data-testid*="progress"],[data-testid*="thinking"],[aria-live="polite"],.animate-pulse,.text-token-text-tertiary[aria-busy=true]';

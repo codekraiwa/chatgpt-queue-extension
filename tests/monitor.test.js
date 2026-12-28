@@ -1,18 +1,18 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const source=fs.readFileSync('devices.js','utf8')+'\n'+fs.readFileSync('background.js','utf8');
-function mock(){
+function mock(timer=()=>{}){
  let time=1000;
  const event=()=>({addListener(fn){this.fn=fn}});
  const tabs=Array.from({length:18},(_,i)=>({id:i+1,url:'https://chatgpt.com/c/t'+(i+1),status:'complete',active:i%9===0,windowId:1+Math.floor(i/9)})),messages=[],focus=[];
  const chrome={
- runtime:{onMessage:event(),getURL:p=>'extension://test/'+p,sendMessage:async()=>{}},
+ runtime:{onInstalled:event(),onStartup:event(),getManifest:()=>({version:"2.2.1",content_scripts:[{js:["turn.js","content.js","monitor.js"]}]}),onMessage:event(),getURL:p=>'extension://test/'+p,sendMessage:async()=>{}},
  notifications:{onClicked:event(),onClosed:event()},
  alarms:{onAlarm:event()},storage:{local:{get:async()=>({}),set:async()=>{}},onChanged:event(),session:{get:async()=>({}),set:async()=>{}}},
  tabs:{onActivated:event(),onRemoved:event(),onUpdated:event(),query:async()=>tabs,get:async id=>tabs[id-1],sendMessage:async(...m)=>{messages.push(m);return {ok:true}},update:async id=>focus.push(['tab',id])},
  windows:{onFocusChanged:event(),getLastFocused:async()=>({id:1}),update:async id=>focus.push(['win',id])},
  sidePanel:{setPanelBehavior(){}},commands:{onCommand:event()}
  };
- vm.runInNewContext(source,{chrome,console,URL,crypto,TextEncoder,importScripts(){},Date:{now:()=>time},setTimeout(){},clearTimeout(){}});
+ vm.runInNewContext(source,{chrome,console,URL,crypto,TextEncoder,importScripts(){},Date:{now:()=>time},setTimeout:timer,clearTimeout(){}});
  const msg=(m,sender={url:chrome.runtime.getURL('popup.html')})=>new Promise(res=>chrome.runtime.onMessage.fn(m,sender,res));
  const status=(id,state,rev=1)=>msg({type:'CQ_STATUS',status:state,route:'conversation:t'+id,token:id+'-'+rev,title:'chat '+id,queueCount:0},{tab:tabs[id-1],documentId:'D'+id+'-'+rev});
  const get=()=>msg({type:'CQ_GET_TABS'});
@@ -40,19 +40,86 @@ test('timer survives reload of same working conversation',async()=>{
  m.chrome.tabs.onUpdated.fn(1,{status:'loading'},m.tabs[0]);await m.status(1,'working',2);
  assert.equal((await m.get()).tabs[0].startedAt,start);
 });
-test("refresh all checks only local ChatGPT tabs and protects busy, draft, paused and stale destinations",async()=>{
- const m=mock();
+test("slow refresh checks only local ChatGPT tabs and protects busy, draft, paused and stale destinations",async()=>{
+ const m=mock(fast);
  for(const [i,s]of ["working","queued","sending","draft","paused","attention","error","retry","stopped","idle","done"].entries())await m.status(i+1,s);
  m.tabs[11].url="https://example.org/";
  m.tabs[12].incognito=true;m.tabs[13].discarded=true;m.tabs[14].pendingUrl="https://chatgpt.com/";
  m.tabs[15].audible=true;m.tabs[16].status="loading";
- const result=await m.msg({type:"CQ_RELOAD_ALL",protect:18});
+ m.tabs[9].active=false;
+ m.chrome.tabs.sendMessage=async (id,req)=>{
+   m.messages.push([id,req]);await m.status(id,"idle",2);return {ok:true};
+ };
+ const {job:result}=await m.msg({type:"CQ_SLOW_RELOAD",protect:18});
+ await settle(result);
  assert.equal(result.reloaded,2);assert.equal(result.skipped,16);
  assert.deepEqual(m.messages.map(m=>m[0]),[10,11]);assert.equal(m.messages[0][1].type,"CQ_SAFE_RELOAD");
 });
-test("unknown tabs are skipped and only explicitly reviewed disconnected tabs can be force reloaded",async()=>{
- const m=mock();m.tabs.splice(3);await m.status(1,"working");await m.status(2,"idle");
- const refreshed=[];m.chrome.tabs.sendMessage=async()=>{throw Error("disconnected")};m.chrome.tabs.reload=async id=>refreshed.push(id);
- const result=await m.msg({type:"CQ_RELOAD_ALL"});assert.equal(result.disconnected,1);assert.equal(refreshed.length,0);
- await m.msg({type:"CQ_RELOAD_ALL",includeDisconnected:true});assert.deepEqual(refreshed,[3]);
+function fast(fn,ms){if(ms>=1000)setImmediate(fn);}
+async function settle(job){
+ for(let i=0;i<120 && job.running;i++)await new Promise(setImmediate);
+ assert.equal(job.running,false);
+}
+test("unverified, sleeping and foreground tabs can never be forced to reload",async()=>{
+ const m=mock(fast);m.tabs.splice(5);
+ for(let i of [1,3,4])await m.status(i,"idle");
+ m.tabs[2].frozen=true;m.tabs[3].discarded=true;
+ const {job}=await m.msg({type:"CQ_SLOW_RELOAD",includeDisconnected:true});
+ await settle(job);assert.equal(job.skipped,5);assert.deepEqual(m.messages,[]);
+});
+test("a second reload requires a new document, complete status and cooldown",async()=>{
+ const ticks=[];let m;
+ m=mock((fn,ms)=>{
+   if(ms<1000)return;
+   ticks.push(ms);
+   setImmediate(async()=>{
+     if(ticks.length===2){m.tabs[1].status="loading";await m.status(2,"idle",2);}
+     if(ticks.length===3)m.tabs[1].status="complete";
+     fn();
+   });
+ });
+ m.tabs.splice(3);await m.status(2,"idle");await m.status(3,"idle");
+ m.chrome.tabs.sendMessage=async id=>{
+   m.messages.push(id);
+   if(id===3){assert.deepEqual(ticks,[1000,1000,1000,5000]);await m.status(3,"idle",2);}
+   return {ok:true};
+ };
+ const {job}=await m.msg({type:"CQ_SLOW_RELOAD"});
+ assert.equal((await m.msg({type:"CQ_RECONNECT"})).ok,false);
+ await settle(job);assert.equal(job.reloaded,2);assert.deepEqual(m.messages,[2,3]);
+});
+test("timeout or lost ACK stops the pass without a second reload",async()=>{
+ for(const lost of [false,true]){
+   const m=mock(fast);m.tabs.splice(3);await m.status(2,"idle");await m.status(3,"done");
+   m.chrome.tabs.sendMessage=async id=>{m.messages.push(id);if(lost)throw Error();return {ok:true}};
+   const {job}=await m.msg({type:"CQ_SLOW_RELOAD"});
+   await settle(job);assert.match(job.error,/Stopped/);assert.deepEqual(m.messages,[2]);
+ }
+});
+test("stop cancels remaining reloads",async()=>{
+ const m=mock(fast);m.tabs.splice(3);await m.status(2,"idle");await m.status(3,"done");
+ m.chrome.tabs.sendMessage=async id=>{m.messages.push(id);await m.msg({type:"CQ_STOP_PASS"});return {ok:true}};
+ const {job}=await m.msg({type:"CQ_SLOW_RELOAD"});
+ await settle(job);assert.equal(job.stop,true);assert.deepEqual(m.messages,[2]);
+});
+test("automatic recovery uses only missing live receivers, serially, by document",async()=>{
+ const ticks=[],calls=[],attached=new Set([1]);
+ const m=mock((f,ms)=>{if(ms>=1000)ticks.push(ms);fast(f,ms)});
+ m.tabs.splice(8);m.tabs[3].discarded=true;m.tabs[4].frozen=true;m.tabs[5].incognito=true;
+ m.tabs[6].status="loading";m.tabs[7].url="https://example.org/";
+ m.chrome.tabs.sendMessage=async(id,msg)=>{
+   assert.equal(msg.type,"CQ_PING");if(!attached.has(id))throw Error("missing");
+   return {version:"2.2.1"};
+ };
+ m.chrome.scripting={executeScript:async({target,files})=>{
+   const id=target.tabId;
+   if(!files)return [{result:"attach",documentId:"doc"+id}];
+   assert.equal(target.documentIds[0],"doc"+id);assert.equal(files.length,3);
+   calls.push(id);attached.add(id);
+ }};
+ const {job}=m.chrome.runtime.onInstalled.fn({reason:"update"});
+ await settle(job);assert.equal(job.repaired,2);assert.equal(job.skipped,5);
+ assert.deepEqual(calls,[2,3]);assert.ok(ticks.includes(1200));
+ const second=await m.msg({type:"CQ_RECONNECT"});await settle(second.job);
+ assert.equal(second.job.repaired,0);assert.deepEqual(calls,[2,3]);
 });

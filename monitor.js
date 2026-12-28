@@ -1,6 +1,9 @@
 // Closed floating UI. Optional remote rows are display-only. No remote queue actions.
 (() => {
   "use strict";
+  if(globalThis.__cqMonitor===chrome.runtime ||
+    (globalThis.__cqReconnect && globalThis.__cqRuntime!==chrome.runtime))return;
+  globalThis.__cqMonitor=chrome.runtime;
   const host=document.createElement("div");
   host.id="cq-multichat";
   host.style.cssText="all:initial;position:fixed;z-index:2147483000;top:76px;right:16px";
@@ -13,7 +16,7 @@
   let message="", deviceSync={};
   const labels={stale:"Last seen",working:"Working",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
     attention:"Attention",error:"Error",stopped:"Stopped",idle:"Idle",queued:"Queued",
-    paused:"Paused",sending:"Sending",unknown:"Reload tab"};
+    paused:"Paused",sending:"Sending",unknown:"Offline"};
   const key=t=>t.route?.startsWith("conversation:")?t.route:"tab-"+t.tabId;
   const pref=t=>prefs[key(t)]||{};
   const name=t=>pref(t).alias||t.title||"New chat";
@@ -142,7 +145,7 @@
     bar.append(button("↑","Move up in group",()=>move(t,-1)),button("↓","Move down in group",()=>move(t,1)));
     const save=node("button","Save","save");save.type="submit";
     box.onsubmit=e=>{e.preventDefault();patch({alias:alias.value.trim(),folder:folder.value.trim()});};
-    box.append(node("strong",name(t)),node("small",(t.remote?t.device:"Tab "+t.tabId)+" · "+(t.route||"Reload tab")),alias,folder,bar,
+    box.append(node("strong",name(t)),node("small",(t.remote?t.device:"Tab "+t.tabId)+" · "+(t.route||"Offline")),alias,folder,bar,
       node("small","Pending is a reminder only. It never starts or pauses the queue."),save,
       button("Back","Back",()=>{editing=null;draw();}));
     list.replaceChildren(box);alias.focus();
@@ -187,11 +190,10 @@
     if(!locked)row.append(button("⋯","Organize · "+name(t),()=>{editing=t;draw();}));
     return row;
   }
-  async function reloadAll(){
-    if(!confirm("Refresh idle ChatGPT tabs on this computer? Active work, drafts, queues and unverified tabs are protected."))return;
-    const result=await api({type:"CQ_RELOAD_ALL"}).catch(()=>null);
-    message=result?.ok?result.reloaded+" refreshed · "+result.skipped+" protected · "+result.disconnected+" disconnected":"Check the side panel";
-    draw();setTimeout(()=>{message="";if(!settings&&!editing)draw();},6000);
+  async function reconnect(){
+    const result=await api({type:"CQ_RECONNECT"}).catch(()=>null);
+    message=result?.ok?"Checking tabs without reloading…":result?.job?.running?"Already checking tabs":"Check the side panel";
+    draw();setTimeout(()=>{message="";if(!settings&&!editing)draw();},5000);
   }
   function draw(){
     if(pausedDraw||document.hidden)return;
@@ -204,7 +206,7 @@
     const fold=()=>{mini=!mini;chrome.storage.local.set({cqMini:mini});draw();};
     head.replaceChildren(title);
     if(mini)title.onclick=fold;
-    else head.append(button("↻","Refresh all tabs",reloadAll),button(locked?"🔒":"⌖",locked?"Unlock layout":"Lock layout",()=>{
+    else head.append(button("↻","Reconnect tabs without reloading",reconnect),button(locked?"🔒":"⌖",locked?"Unlock layout":"Lock layout",()=>{
       locked=!locked;editing=null;chrome.storage.local.set({cqLock:locked});draw();
     }),button("⚙","Appearance and sound",()=>{editing=null;settings=!settings;draw();}));
     head.append(button(mini?"+":"−",mini?"Expand":"Minimize",fold));
@@ -276,7 +278,10 @@
     document.addEventListener("visibilitychange",()=>{connect();draw();});
     window.addEventListener("resize",place);
     window.addEventListener("pageshow",connect);
-    setInterval(tick,1000);
+    const timer=setInterval(()=>{
+      if(!chrome.runtime?.id){clearInterval(timer);return;}
+      if(!document.hidden)tick();
+    },1000);
     draw();connect();
   }
   init();

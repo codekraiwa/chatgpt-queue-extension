@@ -105,7 +105,7 @@ backBtn.onclick = () => {
 const el=id=>document.getElementById(id);
 const api=msg=>chrome.runtime.sendMessage(msg);
 const labels={stale:'Last seen',stopped:'Stopped',draft:'Draft',pending:'Pending',error:'Error',retry:'Retry',attention:'Attention',done:'Done',paused:'Paused',
-  working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Reload tab'};
+  working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Offline'};
 const rank=t=>Object.keys(labels).indexOf(t.status);
 const key=t=>t.route?.startsWith('conversation:')?t.route:'tab-'+t.tabId;
 let locked=false, prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
@@ -138,26 +138,34 @@ el("sync-save").onclick=async()=>{
   }catch{el("sync-result").textContent="Sync setup failed. Check Chrome Sync or storage quota.";}
   finally{el("sync-save").disabled=false;}
 };
-async function refreshAll(includeDisconnected=false){
-  if(target&&(promptBox.value||files.files.length||el('enqueue').disabled)){
-    el("reload-result").textContent="Finish or cancel your Quick Queue draft first.";return;
-  }
-  const question=includeDisconnected?
-    "Reload unconnected ChatGPT tabs too? Check those tabs first. Work or unsaved drafts in them could be lost.":
-    "Refresh ChatGPT tabs on this computer? Active work, drafts, queues and unverified tabs will be skipped.";
-  if(!confirm(question))return;
-  el("reload-all").disabled=el("reload-old").disabled=true;
-  try{
-    const r=await api({type:"CQ_RELOAD_ALL",includeDisconnected,protect:target?.tabId});
-    if(!r?.ok)throw Error();
-    el("reload-result").textContent=r.reloaded+" refreshed · "+r.skipped+" protected · "+r.disconnected+" disconnected";
-    el("reload-old").hidden=!r.disconnected;
-    await load();
-  }catch{el("reload-result").textContent="Could not refresh. Check open tabs.";}
-  finally{el("reload-all").disabled=el("reload-old").disabled=false;}
+function showProgress(job){
+  if(!job)return;
+  const slow=job.mode==="reload";
+  el("reconnect").disabled=el("reload-all").disabled=job.running;
+  el("stop-pass").hidden=!job.running;
+  el("stop-pass").disabled=!!job.stop;
+  const state=job.error || (job.stop?(job.running?"Stopping":"Stopped"):
+    job.running?(slow?"Reloading":"Checking")+" "+job.checked+"/"+job.total:"Finished");
+  const counts=slow?job.reloaded+" refreshed":job.connected+" connected · "+job.repaired+" restored";
+  el("reload-result").textContent=state+" · "+counts+" · "+job.skipped+" skipped"+
+    (job.failed?" · "+job.failed+" unverified":"");
 }
-el("reload-all").onclick=()=>refreshAll();
-el("reload-old").onclick=()=>refreshAll(true);
+async function requestPass(type){
+  if(type==="CQ_SLOW_RELOAD"){
+    if(target&&(promptBox.value||files.files.length||el("enqueue").disabled)){
+      el("reload-result").textContent="Finish or cancel your Quick Queue draft first.";return;
+    }
+    if(!confirm("Reload idle background ChatGPT pages one at a time? Try Reconnect tabs first. Each page must reconnect before a 5-second break. Stop cancels the remaining tabs."))return;
+  }
+  try{
+    const r=await api({type,protect:target?.tabId});
+    if(!r?.job)throw Error();
+    showProgress(r.job);
+  }catch{el("reload-result").textContent="Check the extension connection.";}
+}
+el("reconnect").onclick=()=>requestPass("CQ_RECONNECT");
+el("reload-all").onclick=()=>requestPass("CQ_SLOW_RELOAD");
+el("stop-pass").onclick=()=>requestPass("CQ_STOP_PASS");
 function node(tag,text,cls=''){
   const n=document.createElement(tag);
   n.textContent=text;
@@ -367,6 +375,7 @@ async function load(){
   const [data,local]=await Promise.all([api({type:'CQ_GET_TABS'}),chrome.storage.local.get(['dashboard','cqLock'])]);
   if(id!==revision)return;
   if(!data?.ok)return notify('Could not refresh. Try again.');
+  showProgress(data.job);
   const snapshot=JSON.stringify([data,local.dashboard,local.cqLock],(k,v)=>k==='updatedAt'?undefined:v);
   if(snapshot===lastSnapshot)return;
   lastSnapshot=snapshot;
@@ -376,7 +385,7 @@ async function load(){
   locked=!!local.cqLock;tabs=data.tabs.concat(data.remote||[]);events=data.activity;prefs=local.dashboard||{};
   draw();
 }
-chrome.runtime.onMessage.addListener(m=>{if(m.type==='CQ_CHANGED')load();});
+chrome.runtime.onMessage.addListener(m=>{if(m.type==='CQ_CHANGED')load();if(m.type==='CQ_PROGRESS')showProgress(m.job);});
 chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&(changes.dashboard||changes.cqLock))load();});
 setInterval(()=>document.querySelectorAll('time').forEach(t=>t.textContent=' · '+clock(+t.dataset.start)),1000);
 load();
