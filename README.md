@@ -10,6 +10,12 @@ Prompt & Leave, ChatGPT Queue is a lightweight Chrome extension that adds a reli
 
 It is designed for people who keep several ChatGPT conversations running at once and do not want to babysit every response.
 
+## 2.2.3 · Visible answer and activity checks
+
+**Answered** means the latest assistant reply and its action bar are visible, with no clear evidence of active generation. It is excluded from the running counter and never authorizes sending or triggers a completion alert. **Done** still requires a verified finish. An unresolved progress indicator with pending prompts shows **Check activity** and keeps the queue locked. A Stop button, streaming output or a live tool restores the active state. Mode pickers labelled Thinking are excluded from activity labels.
+
+Open **Queue → Why this status?** to see the version and the detected signal on this tab. The explanation uses local labels only. It contains no prompts, file names or message text.
+
 ## 2.2.2 · Accurate activity and queue labels
 
 Running tracks active work. **Checking** means the response is being verified and the queue is still locked. **Attention → Check answer** means the page has no conclusive end marker. Open Queue in the chat, inspect the answer and all tool steps and use **Confirm finished…** only if finished. This is available even when no prompt is queued. Renewed activity cancels verification. A stale progress widget or timer before the latest user request and audio playback controls no longer count as generation.
@@ -220,7 +226,7 @@ Chrome may also suspend or discard background tabs under heavy memory pressure. 
 
 ## Current version
 
-**v2.2.2**
+**v2.2.3**
 
 Current focus:
 

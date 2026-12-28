@@ -223,6 +223,44 @@ with sync_playwright() as pw:
     assert len(sent(work))==2
     work.evaluate('clearInterval(clock)')
     print('PASS older tool timer and Stop reading ignored, queued row moved from review to done without resending')
+    # Synthetic Work response with a file card, compact toolbar, a static
+    # Thinking picker and leftover progress outside the conversation.
+    panel.get_by_role('button',name='All',exact=True).click()
+    report=chat('/c/ReportFixture')
+    report.wait_for_selector('#cq-extension-header')
+    report.evaluate("""()=>{
+      const tail=document.querySelector('article:last-of-type');
+      const summary=document.createElement('button');
+      summary.textContent='Worked for 7m 30s';tail.prepend(summary);
+      const body=tail.querySelector('p');body.textContent='A report is available';
+      const file=document.createElement('a');file.textContent='report.pdf';body.append(file);
+      tail.querySelectorAll('button[data-testid$="response-turn-action-button"]').forEach(el=>el.remove());
+      const share=document.createElement('button');share.setAttribute('aria-label','Share');share.textContent='Share';tail.append(share);
+      const picker=document.createElement('button');picker.type='button';
+      picker.setAttribute('aria-haspopup','menu');picker.dataset.testid='thinking-selector';picker.textContent='Thinking';f.append(picker);
+      const widget=document.createElement('div');widget.dataset.testid='agent-progress';widget.textContent='Worked for 7m 30s';
+      document.querySelector('main').append(widget);
+    }""")
+    report.click('#cq-extension-header')
+    expect(report.locator('#cq-status')).to_contain_text('Answer visible')
+    report.click('#cq-extension-panel details summary')
+    expect(report.locator('#cq-evidence')).to_contain_text('Progress indicator')
+    assert not report.title().startswith('🔄')
+    expect(panel.locator('.entry[data-state="answered"]').filter(has_text="ReportFixture")).to_have_count(1)
+    report.fill('#cq-input','HOLD')
+    report.click('#cq-add')
+    expect(report.locator('#cq-status')).to_contain_text('queue held')
+    report.click('#cq-run')
+    report.wait_for_timeout(9000)
+    assert not sent(report) and report.evaluate('editor.value')==''
+    report.evaluate("""()=>{
+       const stop=document.createElement('button');stop.dataset.testid='stop-button';
+       stop.textContent='Stop';f.append(stop);
+    }""")
+    report.wait_for_function("document.title.startsWith('🔄')")
+    assert not sent(report)
+    report.close()
+    print('PASS completed-looking report, residual progress, compact actions, picker, held FIFO and real Stop')
     # Exercise the new controls using only the intercepted pages.
     panel.bring_to_front()
     panel.click("#device-link")

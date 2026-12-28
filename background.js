@@ -554,7 +554,7 @@ async function runPass(job,protect,only){
 }
 async function reconnect(t,job){
   const row=tabState.get(t.id);
-  const report=!row || row.url!==t.url || ["working","sending","verifying","attention"].includes(row.status);
+  const report=!row || row.url!==t.url || ["working","sending","verifying","attention","answered"].includes(row.status);
   const ping=await chrome.tabs.sendMessage(t.id,{type:"CQ_PING",report},
     {frameId:0}).catch(()=>null);
   if(ping?.version===chrome.runtime.getManifest().version)return "connected";

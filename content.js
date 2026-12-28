@@ -200,6 +200,7 @@
       if(carryWork){state.workSeen=true;persistState();}
       forgetReview();
       if(newStart&&!state.startedAt){state.startedAt=newStart;persistState();}
+      visibleReply=false;statusReason="";
       lastFinal=null;baseline=state.priorId?{id:state.priorId}:null;phase="";unverifiedSince=0;resetCandidate();
       generationState=state.startedAt?"working":"idle";
       projectCache=projectLabel();
@@ -438,16 +439,25 @@
 
   // The FIFO lock can outlive activity on the page. Keep it intact while
   // independently showing verification or review on every surface.
+  // This flag is for display only. It is not persisted, and it never
+  // contributes to hasFinish(), safeToStage() or retiring a FIFO item.
+  let visibleReply=false, statusReason="";
+  function answered(){
+    return visibleReply && !state.queue.length && !sending && !state.stopped &&
+      (!signal || (signal==="attention" && phase==="Check final answer"));
+  }
   function checking(){
     return generationState==="working" && (phase==="Waiting for final" || phase==="Verifying" ||
       phase==="Check final answer" || signal==="attention");
   }
   function activeLabel(){
+    if(phase==="Check activity" && visibleReply)return "Check activity";
     if(signal==="attention")return reviewCandidate?"Check answer":"Needs attention";
     if(sending)return "Sending";
     return checking()?"Checking":"Running";
   }
   function faviconState() {
+    if(answered())return state.doneUnread?"done":"native";
     if(checking())return "finishing";
     if (generationState === "working") return "working";
     if (state.queue.length > 0) return "queued";
@@ -589,6 +599,7 @@
   function desiredTabPrefix() {
     // Keep ChatGPT's native chat title readable at all times.
     // Status is conveyed by a compact leading symbol only.
+    if(answered())return state.doneUnread?"✅":"";
     if(checking())return signal==="attention"?"⏸":"⏳";
     if (generationState === "working") return "🔄";
     if (state.queue.length > 0) return "📥";
@@ -768,6 +779,10 @@
   function getSendButton(){return CQTurn.send(getComposer());}
   function isGenerating(){return readTurn().busy;}
   function currentStatus() {
+    if(answered()){
+      if(composerText(getComposer()) || attachmentCount())return "draft";
+      return state.doneUnread?"done":"answered";
+    }
     if (signal) return signal;
     if (state.stopped)return "stopped";
     if (sending) return "sending";
@@ -1122,6 +1137,7 @@
     persistState();
   }
   function beginTurn(previous){
+    visibleReply=false;
     forgetReview();
     state.priorId=previous?.id||null;
     baseline=previous ? {id:previous.id,userId:previous.userId,signature:previous.signature} : null;
@@ -1149,6 +1165,7 @@
     return hasFinish(turn) && turn.signature===confirmed;
   }
   function interrupt(reason){
+    visibleReply=false;
     forgetReview();
     resetCandidate();
     baseline=null;
@@ -1166,6 +1183,10 @@
   function updateGenerationState(){
     if(!syncConversation())return;
     const t=readTurn(), now=Date.now(), issue=visibleIssue();
+    statusReason=issue || t.reason || "";
+    visibleReply=!!(t.replyVisible && !issue && !sending && !state.stopped && !hasFinish(t) &&
+      (t.busy || generationState==="working" || state.workSeen));
+    if(panel)showEvidence();
     if(issue){
       if(signal!==issue || (state.queue.length && !state.queueBlocked))interrupt(issue);
       return;
@@ -1175,6 +1196,20 @@
       return;
     }
     if(signal && (signal!=="attention" || (state.queueBlocked && !reviewCandidate))){signal="";reportStatus();}
+    if(t.busy && visibleReply){
+      if(state.queue.length && generationState!=="working"){
+        beginTurn(lastFinal);
+        visibleReply=true;
+      }
+      // A passive progress container can coexist with a delivered answer.
+      // Stop counting it as running but preserve all execution safeguards.
+      resetCandidate();
+      unverifiedSince=0;
+      phase="Check activity";
+      signal=state.queue.length?"attention":"";
+      reportIfChanged();
+      return;
+    }
     if(t.busy){
       if(generationState!=="working")beginTurn(lastFinal);
       resetCandidate();
@@ -1235,7 +1270,7 @@
   function reportIfChanged(){
     if(lastReport!==[currentStatus(),phase,state.queue.length,projectCache].join("|")) {
       reportStatus();
-      if(generationState==="working"){
+      if(generationState==="working" || visibleReply || phase==="Check activity"){
         renderBrowserTabTitle();
         renderStatusFavicon();
       }
@@ -1397,6 +1432,7 @@
       <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px"><button id="cq-add" style="${buttonCss(true)}">Add</button><button id="cq-clear" style="${buttonCss()}">Clear</button><button id="cq-run" style="${buttonCss()}">Run Next</button></div>
       <button hidden id="cq-verify" style="${buttonCss(true)};margin-top:8px">Confirm finished…</button>
       <div id="cq-status" style="margin-top:11px;color:#aaa;font-size:12px"></div>
+      <details style="margin-top:5px;color:#bbb;font-size:12px"><summary style="cursor:pointer">Why this status?</summary><div id="cq-evidence" style="margin-top:4px"></div></details>
       <button id="cq-recover" style="${buttonCss()};display:none">Review remaining new-chat queue</button>
       <button id="cq-restore-legacy" style="${buttonCss()};display:none;margin-top:7px">Recover old queue (manual)</button>
       <div id="cq-list" style="margin-top:9px;max-height:220px;overflow:auto"></div>
@@ -1477,12 +1513,21 @@
   }
   function moveQueueItem(index,dir){if(!syncConversation())return;const target=index+dir;if(target<0||target>=state.queue.length)return;const current=state.queue[index],other=state.queue[target];if(current?.id===state.activeQueueItemId||other?.id===state.activeQueueItemId)return;[state.queue[index],state.queue[target]]=[state.queue[target],state.queue[index]];saveState();}
 
+  function showEvidence(){
+    const el=panel.querySelector("#cq-evidence");
+    const info="v"+chrome.runtime.getManifest().version+" · "+(statusReason||"Waiting for page")+
+      (visibleReply?" · Answer visible. Completion unconfirmed.":"")+
+      (phase==="Check activity" && state.queue.length?" Queue held until the activity clears.":"");
+    if(el.textContent!==info)el.textContent=info;
+  }
   function render(){
     if(!panel)return;
+    showEvidence();
     const showReview=reviewCandidate && (state.queue.length || generationState==="working") && !sending &&
       Date.now()-reviewSince>=CFG.settleMs && signal==="attention";
     panel.querySelector("#cq-verify").hidden=!showReview;
-    statusEl.textContent = showReview ? "Waiting for proof of completion. Check the final answer before confirming." : queueReady
+    statusEl.textContent = answered() ? "Answer visible · no queued messages" :
+      phase==="Check activity" && state.queue.length ? "Answer visible · queue held for an activity check" : showReview ? "Waiting for proof of completion. Check the final answer before confirming." : queueReady
       ? `${currentStatus()} · ${state.queue.length} queued${state.queueBlocked ? " · stopped (Run Next to resume)" : ""}`
       : "Verifying tab identity… Queue execution disabled until ready";
     panel.querySelector("#cq-recover").style.display = !state.queue.length && newChatQueue()?.queue.length>1 ? "block" : "none";
@@ -1668,6 +1713,8 @@
     const prior=lastReport;
     updateGenerationState();
     if(lastReport===prior)reportStatus();
+    renderBrowserTabTitle();
+    renderStatusFavicon();
   }
   document.addEventListener("visibilitychange",()=>{
     if(!document.hidden && generationState==="working")recheckStatus();

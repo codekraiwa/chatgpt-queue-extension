@@ -14,14 +14,14 @@
   let hidden=false,activeOnly=false,editing=null,settings=false,pausedDraw=false,mini=false;
   let pos=null,locked=false,sound=true;
   let message="", deviceSync={};
-  const labels={stale:"Last seen",working:"Working",verifying:"Checking",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
+  const labels={stale:"Last seen",working:"Working",answered:"Answered",verifying:"Checking",done:"Done",draft:"Draft",pending:"Pending",retry:"Retry",
     attention:"Attention",error:"Error",stopped:"Stopped",idle:"Idle",queued:"Queued",
     paused:"Paused",sending:"Sending",unknown:"Offline"};
   const key=t=>t.route?.startsWith("conversation:")?t.route:"tab-"+t.tabId;
   const pref=t=>prefs[key(t)]||{};
   const name=t=>pref(t).alias||t.title||"New chat";
   const group=t=>pref(t).folder||t.project||"Unsorted";
-  const status=t=>pref(t).pending && ["done","draft","idle"].includes(t.status)?"pending":t.status;
+  const status=t=>pref(t).pending && ["done","answered","draft","idle"].includes(t.status)?"pending":t.status;
   const rank=t=>prefs.order?.indexOf(key(t))>=0?prefs.order.indexOf(key(t)):Infinity;
   const ordered=()=>[...rows].sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||rank(a)-rank(b)||Number(!!a.remote)-Number(!!b.remote)||String(a.tabId).localeCompare(String(b.tabId)));
   function node(tag,text,cls){
@@ -66,7 +66,7 @@
     .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--c)}
     .state{font-size:11px;color:var(--c);font-weight:550;white-space:nowrap}
     .row{--c:var(--muted)}
-    .working,.sending,.queued{--c:var(--blue)}.done{--c:var(--accent)}
+    .working,.sending,.queued{--c:var(--blue)}.answered,.done{--c:var(--accent)}
     .verifying,.attention,.pending,.retry,.paused,.draft{--c:var(--warn)}.error,.stopped{--c:var(--red)}
     time{font-variant-numeric:tabular-nums}
     footer{border-top:1px solid var(--line);padding:5px 7px;font-size:11px;color:var(--muted);justify-content:space-between}
@@ -176,7 +176,7 @@
   }
   function entry(t){
     const s=status(t),row=node("div",null,"row "+s+(t.active?" current":""));
-    const label=labels[s]||"Idle",detail=t.phase&&s==="working"?t.phase:s==="attention"&&t.phase==="Check final answer"?"Check answer":label;
+    const label=labels[s]||"Idle",detail=t.phase&&s==="working"?t.phase:s==="attention"&&t.phase==="Check final answer"?"Check answer":s==="attention"&&t.phase==="Check activity"?"Check activity":label;
     const go=button("",t.remote?"Open here · "+t.device+" · "+name(t)+" · "+new Date(t.updatedAt).toLocaleTimeString():name(t)+" · "+label+" · Tab "+t.tabId,
       ()=>api(t.remote?{type:"CQ_OPEN_REMOTE",route:t.route}:{type:"CQ_FOCUS_TAB",tabId:t.tabId}),"go");
     const note=node("span",detail,"state");

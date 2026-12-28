@@ -273,3 +273,32 @@ test("the FIFO lock stays while the status and row change from Running to review
  assert.equal(q.activeLabel(),"Running");assert.equal(q.currentStatus(),"working");
  t.busy(false);await confirmAuto(t);
 });
+test("visible response and stale progress do not count as running or start a queue",async()=>{
+ const t=tab(),q=t.api;
+ t.turn({...progress,replyVisible:true});t.busy(true);q.updateGenerationState();
+ assert.equal(q.currentStatus(),"answered");assert.equal(q.prefix(),"");
+ assert.equal(q.state.startedAt||0,0);
+ q.add("hold");q.updateGenerationState();t.advance(120000);q.updateGenerationState();
+ assert.equal(q.currentStatus(),"attention");assert.equal(q.activeLabel(),"Check activity");
+ q.resumeQueue();await q.maybeRunQueue();assert.deepEqual(t.sent,[]);assert.equal(t.editor.value,"");
+ t.turn({...progress,replyVisible:false});q.updateGenerationState();assert.equal(q.currentStatus(),"working");
+});
+test("passive indicators preserve the running FIFO item and cannot authorize a second click",async()=>{
+ const t=await running("queued"),q=t.api;
+ const id=q.state.activeQueueItemId;
+ t.busy(true);await observe(t,{...progress,replyVisible:true},42000);
+ assert.equal(q.state.activeQueueItemId,id);assert.equal(q.currentStatus(),"attention");
+ q.verifyAnswer({isTrusted:true});assert.equal(q.state.queue.length,2);
+ t.busy(false);await observe(t,{...progress,replyVisible:true},16000);
+ assert.equal(q.currentStatus(),"attention");assert.equal(q.activeLabel(),"Check answer");
+ await confirmAuto(t);
+});
+test("Answered does not create Done or send an alert until a real finish",async()=>{
+ const t=tab(),q=t.api;
+ q.manualStart();t.busy(true);q.updateGenerationState();t.busy(false);
+ await observe(t,{...progress,replyVisible:true},42000);
+ assert.equal(q.currentStatus(),"answered");assert.equal(q.state.doneUnread,false);
+ assert.equal(q.prefix(),"");assert.notEqual(q.icon(),"working");
+ await observe(t,{...completed,replyVisible:true},8000);
+ assert.equal(q.currentStatus(),"done");assert.equal(q.state.doneUnread,true);
+});

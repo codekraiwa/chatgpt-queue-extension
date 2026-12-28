@@ -1,6 +1,8 @@
 // Content-script only. Never read page application state or treat prose as a completion event.
 globalThis.CQTurn = (() => {
   const action = 'button[data-testid="copy-turn-action-button"],button[data-testid="good-response-turn-action-button"],button[data-testid="bad-response-turn-action-button"],button[data-testid="regenerate-turn-action-button"]';
+  const toolbar = 'button[data-testid="share-turn-action-button"],button[data-testid="read-aloud-turn-action-button"],button[data-testid="more-turn-action-button"],button[aria-label^="Read aloud" i],button[aria-label^="Share" i],button[aria-label^="อ่านออกเสียง"],button[aria-label^="แชร์"]';
+  const stream = '[data-is-streaming="true"],[data-streaming="true"],[data-message-streaming="true"],[data-testid="streaming-indicator"],.result-streaming';
   const live = '[data-is-streaming="true"],[data-streaming="true"],[data-message-streaming="true"],[data-testid="thinking-indicator"],[data-testid="agent-progress"],[data-testid="tool-progress"],[data-testid="working-indicator"],[data-testid="streaming-indicator"],.result-streaming';
   const status = '[role="status"],[data-testid*="progress"],[data-testid*="thinking"],[aria-live="polite"],.animate-pulse,.text-token-text-tertiary[aria-busy=true]';
   const shown = n => !!n?.getClientRects().length && !n.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(n).visibility !== "hidden";
@@ -82,7 +84,7 @@ globalThis.CQTurn = (() => {
       return true;
     }
     const stopped=[...document.querySelectorAll('button[data-testid^="stop"],button[aria-label^="Stop" i],button[aria-label^="หยุด"],button#composer-submit-button')].some(b=>shown(b)&&stop(b)&&!historical(b));
-    let label='';
+    let label='', setting=false;
     let work=any(scope,workIndicators) || any(document,workSelector) ||
       !!(form && any(form,workIndicators)) || scope.dataset?.mode==="work" ||
       last?.dataset?.mode==="work" || scope.dataset?.workMode==="true";
@@ -97,14 +99,27 @@ globalThis.CQTurn = (() => {
         if(!liveNode(n) || n.closest('pre,code,[data-message-author-role="user"],[contenteditable="true"]'))continue;
         const hint=(n.innerText||n.textContent||'').trim();
         if(workLabel.test(hint))work=true;
-        label=phase(hint);
-        if(label)break;
+        const next=phase(hint);
+        if(!next)continue;
+        // A mode picker can announce "Thinking" even on an untouched page.
+        // It is never evidence of generation. Keep actual progress text.
+        if(next==="Analyzing" && /^(thinking|reasoning|กำลังคิด)$/i.test(hint) &&
+           n.closest('button[aria-haspopup],button[aria-pressed],[role="combobox"],[role="option"],[role="menuitemradio"]')){
+          setting=true;
+          continue;
+        }
+        label=next;
+        break;
       }
       if(label)break;
     }
-    const busy=!!(stopped || label || [...scope.querySelectorAll(live)].some(liveNode) ||
-      [...main.querySelectorAll('[data-is-streaming="true"],[data-streaming="true"],[data-testid="agent-progress"],[data-testid="tool-progress"]')].some(liveNode) || any(scope,'[aria-busy="true"]') ||
-      scope.getAttribute?.('aria-busy')==='true' || form && (form.getAttribute('aria-busy')==='true'||any(form,'[aria-busy="true"]')));
+    const markers=new Set([...scope.querySelectorAll(live),...main.querySelectorAll(
+      stream+',[data-testid="agent-progress"],[data-testid="tool-progress"]')].filter(liveNode));
+    const streaming=[...markers].some(n=>n.matches?.(stream));
+    const activeTool=[...markers].some(n=>n.matches?.('[aria-busy="true"],[data-status="running"],[data-state="running"],[data-status="in_progress"],[data-state="active"]'));
+    const rootBusy=scope.getAttribute?.("aria-busy")==="true" || form?.getAttribute("aria-busy")==="true";
+    const childBusy=any(scope,'[aria-busy="true"]') || !!(form && any(form,'[aria-busy="true"]'));
+    const busy=!!(stopped || label || markers.size || rootBusy || childBusy);
     const role=latest ? last.dataset.messageAuthorRole : tail?.dataset.turn;
     const content=role==="assistant" && latest ? (last.textContent||'').trim() : '';
     const workedOnly=/^(?:worked(?: for)?|thought for|ทำงานเป็นเวลา|คิดเป็นเวลา)\s*[\d .:smhก-๙]*$/i.test(content) || /^(?:worked|thought)(?: for)?(?:\s+\d+\s*(?:[smh]|seconds?|minutes?|hours?))*[. …]*$/i.test(content);
@@ -121,12 +136,27 @@ globalThis.CQTurn = (() => {
     const copy=controls.has("copy-turn-action-button");
     const feedback=controls.has("good-response-turn-action-button") &&
       controls.has("bad-response-turn-action-button");
+    // The toolbar is useful for the monitor, never as new send permission.
+    // Some versions combine the two rating buttons into one feedback menu.
+    const withActions=!!(latest && role==="assistant" && userId && content && !workedOnly && copy &&
+      !blocked && !scope.querySelector('[data-testid="conversation-turn-error"]') &&
+      (feedback || [...scope.querySelectorAll(toolbar)].some(n=>shown(n) && !n.disabled &&
+        !n.closest("pre,code") && !last.contains(n) && (last.compareDocumentPosition(n)&4))));
+    // A visible indeterminate progress wrapper alone does not establish live
+    // generation. It still blocks the queue through busy and the Work guard.
+    if([...markers].some(n=>["agent-progress","tool-progress"].includes(n.dataset.testid)))work=true;
+    const active=!!(stopped || streaming || activeTool || rootBusy || label);
+    const replyVisible=withActions && !active;
+    const reason=stopped?"Stop button":streaming?"Streaming response":activeTool?"Active tool":
+      label?label:rootBusy?"Busy chat or composer":markers.size?"Progress indicator":
+      childBusy?"Busy page element":explicit?"End marker":withActions?"Answer actions":
+      setting?"Mode selector":"No live indicator";
     const candidate=!!(latest && role==="assistant" && userId && !busy && content && !workedOnly &&
       !blocked && copy && !scope.querySelector('[data-testid="conversation-turn-error"]'));
     const terminal=candidate && explicit;
     const end=terminal || (candidate && !work && feedback);
     const id=last?.dataset.messageId || scope.id || (turns.length+':'+role);
-    return {busy,userId,userNode:user,phase:label,role,work,candidate,terminal,final:end,id,
+    return {busy,replyVisible,reason,userId,userNode:user,phase:label,role,work,candidate,terminal,final:end,id,
       signature:JSON.stringify([userId,id,content,explicit,feedback]),
       blank:!last&&!tail,root:scope};
   }

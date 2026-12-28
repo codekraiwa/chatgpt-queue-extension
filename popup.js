@@ -105,7 +105,7 @@ backBtn.onclick = () => {
 const el=id=>document.getElementById(id);
 const api=msg=>chrome.runtime.sendMessage(msg);
 const labels={stale:'Last seen',stopped:'Stopped',draft:'Draft',pending:'Pending',error:'Error',retry:'Retry',attention:'Attention',done:'Done',paused:'Paused',
-  verifying:'Checking',working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Offline'};
+  answered:'Answered',verifying:'Checking',working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Offline'};
 const rank=t=>Object.keys(labels).indexOf(t.status);
 const key=t=>t.route?.startsWith('conversation:')?t.route:'tab-'+t.tabId;
 let locked=false, prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
