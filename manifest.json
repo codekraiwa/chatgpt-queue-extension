@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Prompt & Leave, ChatGPT Queue",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Floating multi-chat monitor, side panel and guarded FIFO queues for ChatGPT. Local chat data, no telemetry.",
   "permissions": [
     "storage",

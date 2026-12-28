@@ -22,6 +22,23 @@ const CQTurn = (() => {
     if (/^(thinking|analy[sz]ing|reasoning|planning|กำลังคิด|กำลังวิเคราะห์)/i.test(s)) return "Analyzing";
     return /^(working|generating|กำลังทำงาน|กำลังสร้าง)/i.test(s) ? "Working" : "";
   }
+  const workLabel=/^(?:worked\b|working\b|work mode\b|ทำงานเป็นเวลา|กำลังทำงาน|โหมดทำงาน)/i;
+  const workIndicators='[data-testid="agent-progress"],[data-testid="tool-progress"],[data-testid="work-mode"],[data-testid="work-summary"],[data-work-mode="true"]';
+  const workSelector='[data-testid="work-mode"][aria-pressed="true"],[data-mode="work"],[aria-label="Work mode"][aria-pressed="true"]';
+  const ending=/^(?:completed|complete|finished|finished_successfully)$/i;
+  function proof(scope,last){
+    // Inspect only the current turn or its actual message, never an inner
+    // step, a tool result, prose or an older response's action bar.
+    const states=[scope.dataset?.turnStatus,last?.dataset?.turnStatus].filter(Boolean);
+    const flags=[scope.dataset?.turnComplete,last?.dataset?.turnComplete].filter(Boolean);
+    const channel=last?.dataset?.messageChannel || scope.dataset?.messageChannel;
+    const blocked=states.some(s=>!ending.test(s)) || flags.some(s=>s!=="true") ||
+      !!(channel && channel!=="final") ||
+      [scope,last].some(n=>n?.dataset?.turnEnd==="false");
+    const explicit=!blocked && (states.length>0 || flags.length>0 || channel==="final" ||
+      scope.dataset?.turnEnd==="true" || last?.dataset?.turnEnd==="true");
+    return {blocked,explicit};
+  }
   function read() {
     const main=document.querySelector("main") || document;
     const turns=main.querySelectorAll('[data-message-author-role="assistant"],[data-message-author-role="user"]');
@@ -41,12 +58,21 @@ const CQTurn = (() => {
     const form=editor?.closest('form') || editor?.parentElement?.parentElement;
     const stopped=[...document.querySelectorAll('button[data-testid^="stop"],button[aria-label^="Stop" i],button[aria-label^="หยุด"],button#composer-submit-button')].some(b=>shown(b)&&stop(b));
     let label='';
+    let work=any(scope,workIndicators) || any(document,workSelector) ||
+      !!(form && any(form,workIndicators)) || scope.dataset?.mode==="work" ||
+      last?.dataset?.mode==="work" || scope.dataset?.workMode==="true";
+    for(const n of scope.querySelectorAll('button,summary,[role="button"],[data-testid*="worked"]')){
+      if(shown(n) && !n.closest('pre,code,[data-message-author-role="user"]') &&
+         workLabel.test((n.textContent||n.getAttribute('aria-label')||'').trim())) work=true;
+    }
     for(const area of new Set([scope,form,main])){
       if(!area)continue;
       for(const n of area.querySelectorAll(status)){
         if(area===main && scope!==main && n.closest('article,section[data-turn]') && !scope.contains(n))continue;
         if(!shown(n) || n.closest('pre,code,[data-message-author-role="user"],[contenteditable="true"]'))continue;
-        label=phase(n.innerText||n.textContent||'');
+        const hint=(n.innerText||n.textContent||'').trim();
+        if(workLabel.test(hint))work=true;
+        label=phase(hint);
         if(label)break;
       }
       if(label)break;
@@ -56,11 +82,26 @@ const CQTurn = (() => {
     const role=latest ? last.dataset.messageAuthorRole : tail?.dataset.turn;
     const content=role==="assistant" && latest ? (last.textContent||'').trim() : '';
     const workedOnly=/^(?:worked(?: for)?|thought for|ทำงานเป็นเวลา|คิดเป็นเวลา)\s*[\d .:smhก-๙]*$/i.test(content) || /^(?:worked|thought)(?: for)?(?:\s+\d+\s*(?:[smh]|seconds?|minutes?|hours?))*[. …]*$/i.test(content);
-    const end=!!(latest && role==="assistant" && !busy && content && !workedOnly &&
-      !scope.querySelector('[data-testid="conversation-turn-error"]') &&
-      [...scope.querySelectorAll(action)].some(n=>shown(n) && !n.disabled && !n.closest('pre,code,[hidden],[aria-hidden="true"]') && (last.compareDocumentPosition(n)&4 || last.contains(n))));
+    work ||= workLabel.test(content) || label==="Executing" || label==="Working";
+    const {explicit,blocked}=proof(scope,last);
+    const controls=new Set();
+    if(latest && role==="assistant"){
+      for(const n of scope.querySelectorAll(action)){
+        if(!shown(n) || n.disabled || n.getAttribute("aria-disabled")==="true" ||
+           n.closest("pre,code") || last.contains(n) || !(last.compareDocumentPosition(n)&4))continue;
+        controls.add(n.dataset.testid);
+      }
+    }
+    const copy=controls.has("copy-turn-action-button");
+    const feedback=controls.has("good-response-turn-action-button") &&
+      controls.has("bad-response-turn-action-button");
+    const candidate=!!(latest && role==="assistant" && userId && !busy && content && !workedOnly &&
+      !blocked && copy && !scope.querySelector('[data-testid="conversation-turn-error"]'));
+    const terminal=candidate && explicit;
+    const end=terminal || (candidate && !work && feedback);
     const id=last?.dataset.messageId || scope.id || (turns.length+':'+role);
-    return {busy,userId,phase:label,role,final:end,id,signature:id+'|'+content,
+    return {busy,userId,phase:label,role,work,candidate,terminal,final:end,id,
+      signature:JSON.stringify([userId,id,content,explicit,feedback]),
       blank:!last&&!tail,root:scope};
   }
   return {read,stop,send,isSend,phase};

@@ -28,7 +28,7 @@ async function view(){
  vm.runInNewContext(source,env);await flush();
  const find=title=>root.all().find(n=>n.title===title);
  const click=async title=>{let b=find(title);assert.ok(b,title);assert.ok(!b.disabled,title);await b.onclick();await flush();};
- return {root,find,click,writes,local,requests};
+ return {root,find,click,writes,local,requests,deliver:(data,area)=>listener(data,area)};
 }
 test("float groups, moves, folds, flags pending, hides, restores, locks and undoes",async()=>{
  const {root,find,click,local,requests,writes}=await view();
@@ -55,4 +55,18 @@ test("rename and manual group stay local, only appearance syncs, reset is revers
  assert.equal(local.dashboard["conversation:1"].folder,"My project");
  for(const w of writes)assert.deepEqual(Object.keys(w.cqAppearance).sort(),["compact","opacity","theme"]);
  assert.ok(!/Private|conversation|Title1|My project/.test(JSON.stringify(writes)));
+});
+
+test("two simulated profiles exchange appearance settings without copying chat state",async()=>{
+ const a=await view(),b=await view();
+ await a.click("Organize · Title0");await a.click("Hide");
+ await a.click("Appearance and sound");await a.click("Toggle compact mode");
+ const select=a.root.querySelectorAll("select")[0];select.value="Sand";select.onchange();
+ const slider=a.root.querySelectorAll("input")[0];slider.value="75";slider.oninput();await slider.onchange();
+ const appearance=a.writes.at(-1).cqAppearance;
+ assert.deepEqual(JSON.parse(JSON.stringify(appearance)),{compact:false,theme:"Sand",opacity:75});
+ b.deliver({cqAppearance:{newValue:appearance}},"sync");
+ const panel=b.root.querySelectorAll("section")[0];
+ assert.equal(panel.className,"Sand");assert.equal(panel.style.opacity,"0.75");
+ assert.ok(b.find("Organize · Title0"));assert.equal(b.local.dashboard,undefined);
 });

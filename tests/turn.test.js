@@ -1,14 +1,16 @@
 const {test}=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),vm=require("node:vm");
 const source=fs.readFileSync(__dirname+"/../turn.js","utf8");
-function fixture({text="All done",role="assistant",action=true,live="",stop=false,older=false}={}){
+function fixture({text="All done",role="assistant",action=true,live="",stop=false,older=false,feedback=true,turn={},message={},inside=false,hasUser=true}={}){
  const el=(props={})=>({getClientRects:()=>[1],closest:()=>null,getAttribute:()=>null,querySelector:()=>null,
    querySelectorAll:()=>[],dataset:{},...props});
  const b=el({dataset:{testid:"stop-button"},disabled:true});
- const answer=el({dataset:{messageId:"a",messageAuthorRole:role},textContent:text,compareDocumentPosition:()=>older?2:4,contains:()=>false});
- const tail=el({contains:n=>n===answer,querySelectorAll:q=>q.includes("copy-turn")&&action?[el()]:q.includes('role="status"')&&live?[el({innerText:live})]:[]});
- const main=el({querySelectorAll:q=>q.startsWith('[data-message-author-role')?[answer]:q.startsWith('[data-testid^="conversation-turn-"]')?[tail]:[]});
- const document={querySelector:()=>main,getElementById:()=>null,querySelectorAll:()=>stop?[b]:[]};
+ const user=el({dataset:{messageId:"u1",messageAuthorRole:"user"}});
+ const answer=el({dataset:{messageId:"a",messageAuthorRole:role,...message},textContent:text,compareDocumentPosition:()=>older?2:4,contains:()=>inside});
+ const actions=["copy-turn-action-button",...(feedback?["good-response-turn-action-button","bad-response-turn-action-button"]:[])].map(testid=>el({dataset:{testid}}));
+ const tail=el({dataset:turn,contains:n=>n===answer,querySelectorAll:q=>q.includes("copy-turn")&&action?actions:q.includes('role="status"')&&live?[el({innerText:live})]:[]});
+ const main=el({querySelectorAll:q=>q.startsWith('[data-message-author-role')?(hasUser?[user,answer]:[answer]):q.startsWith('[data-testid^="conversation-turn-"]')?[tail]:[]});
+ const document={querySelector:()=>main,getElementById:()=>null,querySelectorAll:q=>stop&&q.includes("stop")?[b]:[]};
  const api=vm.runInNewContext(source+"\nCQTurn",{document,getComputedStyle:()=>({visibility:"visible"})});
  return {api,el};
 }
@@ -34,3 +36,25 @@ test("submit ID alone is unsafe, disabled and stop controls rejected",()=>{
  button.getAttribute=k=>k==="aria-label"?"Stop streaming":null;assert.equal(api.isSend(button),false);
  button.dataset.testid="stop-button";button.getAttribute=()=>"Send";assert.equal(api.isSend(button),false);
 });
+
+test("Worked with prose never completes on Copy, even with both rating buttons",()=>{
+ for(const feedback of [false,true])for(const sample of [{live:"Worked for 42s"},{text:"Worked for 1m 7s\nInterim response"}]){
+  const t=fixture({...sample,feedback}).api.read();
+  assert.equal(t.work,true);assert.equal(t.final,false);assert.equal(t.candidate,true);
+ }
+});
+test("terminal evidence applies only to the latest assistant turn",()=>{
+ for(const sample of [{turn:{turnStatus:"completed"}},{turn:{turnEnd:"true"}},{message:{messageChannel:"final"}}]){
+  const t=fixture({live:"Worked for 42s",...sample}).api.read();
+  assert.equal(t.terminal,true);assert.equal(t.final,true);
+ }
+ for(const sample of [{turn:{turnStatus:"running"}},{turn:{turnEnd:"false"}},{turn:{turnStatus:"cancelled"}},
+   {message:{messageChannel:"commentary"}},{stop:true},{action:false},{inside:true},{hasUser:false},{older:true}]){
+  const t=fixture({live:"Worked for 42s",turn:{turnComplete:"true"},...sample}).api.read();
+  assert.equal(t.final,false,JSON.stringify(sample));
+ }
+});
+test("copy alone is insufficient even if work mode was not recognized",()=>{
+ assert.equal(fixture({feedback:false}).api.read().final,false);
+});
+

@@ -18,6 +18,10 @@ function addTurn(role,text){
  if(role==='assistant'){
    const copy=document.createElement('button');copy.dataset.testid='copy-turn-action-button';
    copy.textContent='Copy';article.append(copy);
+   for(const type of ['good','bad']){
+     const rating=document.createElement('button');rating.dataset.testid=type+'-response-turn-action-button';
+     rating.textContent=type;article.append(rating);
+   }
  }
  document.querySelector('main').append(article);
 }
@@ -144,5 +148,46 @@ with sync_playwright() as pw:
     new.wait_for_function("sent.length===2",timeout=22000,polling=50)
     assert sent(new)==[['/','first',[]],['/c/Confirmed','review me',[]]],sent(new)
     print("PASS original header, Add, remove, new-chat isolation, explicit recovery and Run Next")
+    # Simulate a real duration gap while a separate saved chat remains open.
+    # No traffic leaves the intercepted page and no real messages are sent.
+    work=chat('/c/WorkProbe')
+    work.wait_for_selector("#cq-extension-header")
+    work.evaluate("""()=>{
+      editor.value='start manually'; f.querySelector('button').click();
+    }""")
+    work.wait_for_function("document.querySelectorAll('article').length===4")
+    work.evaluate("""()=>{
+      const last=document.querySelector('article:last-of-type');
+      const badge=document.createElement('div');badge.setAttribute('role','status');
+      badge.textContent='Worked for 42s';last.prepend(badge);
+      last.querySelector('p').textContent='Intermediate result';
+      window.gapStart=performance.now();
+    }""")
+    work.click('#cq-extension-header')
+    work.fill('#cq-input','QUEUE-OK')
+    work.click('#cq-add')
+    work.wait_for_function("""Object.entries(sessionStorage).some(([k,v])=>
+      k.startsWith('cq_extension_state_v2_tab_') && JSON.parse(v).workSeen)""",timeout=6000)
+    work.evaluate("document.querySelector('[role=status]').remove()")
+    work.wait_for_function('performance.now()-gapStart>12500',timeout=16000)
+    assert len(sent(work))==1 and work.evaluate("editor.value")=='' , sent(work)
+    expect(work.locator('#cq-verify')).to_be_visible()
+    work.click('#cq-run')
+    work.evaluate("""()=>{
+      const stop=document.createElement('button');stop.dataset.testid='stop-button';
+      stop.textContent='Stop';f.append(stop);
+    }""")
+    work.wait_for_timeout(1200)
+    assert len(sent(work))==1
+    work.evaluate("""()=>{
+      f.querySelector('[data-testid="stop-button"]').remove();
+      addTurn('assistant','Final answer');
+      document.querySelector('article:last-of-type').dataset.turnStatus='completed';
+      window.doneAt=performance.now();
+      f.querySelector('button').addEventListener('click',()=>window.delay=performance.now()-doneAt,{once:true});
+    }""")
+    work.wait_for_function("sent.length===2",polling=50,timeout=18000)
+    assert sent(work)[1][1]=='QUEUE-OK' and work.evaluate("window.delay")>=8000
+    print('PASS Worked + Copy + feedback, badge removed, 12.5s gap, Run Next, resumed work, terminal status, one send at',work.evaluate("window.delay"),'ms')
     ctx.close()
 

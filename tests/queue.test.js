@@ -32,7 +32,7 @@ function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
     uploadImages=async records=>{attach(records.length);await sleep(1000)};
     ownerTabId=owner;queueReady=true;state=loadState();ensureSafeRestoredState();
     generationState=state.startedAt?"working":"idle";
-    globalThis.api={interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
+    globalThis.api={verifyAnswer,manualStart,interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
       clearQueue,removeQueueItem,moveQueueItem,resumeQueue,newChatQueue,currentStatus,
       get state(){return state},get token(){return routeToken},get route(){return conversationKey},
       add(text,images=[]){state.queue.push({id:crypto.randomUUID(),text,images});saveState();}};
@@ -176,4 +176,75 @@ test("new assistant content for the previous user turn cannot release the queue"
   t.turn({id:"new",userId:"u0",signature:"earlier response resumed",final:true});
   q.updateGenerationState();t.advance(20000);q.updateGenerationState();await q.maybeRunQueue();
   assert.equal(t.sent.length,1);assert.equal(q.state.queue.length,2);
+});
+
+
+// Replay the same gap for a typed first request and a request dispatched by FIFO.
+const flush=()=>new Promise(setImmediate);
+const progress={work:true,terminal:false,candidate:true,final:false,id:"p",userId:"u1",signature:"p"};
+const completed={work:true,terminal:true,candidate:true,final:true,id:"f",userId:"u1",signature:"f"};
+async function running(mode){
+  const t=tab(),q=t.api;
+  if(mode==="manual")q.manualStart();else{q.add("first");await t.run();}
+  t.busy(true);q.updateGenerationState();await q.acceptQuick(t.message("QUEUE-OK"));
+  t.busy(false);
+  return t;
+}
+async function observe(t,sample,ms){
+  t.turn(sample);t.api.updateGenerationState();
+  for(let at=0;at<ms;at+=2000){
+    t.advance(Math.min(ms-at,2000));t.api.updateGenerationState();
+    await flush();
+    assert.equal(t.editor.value,"","must not even stage a prompt");
+    assert.equal(t.sent.some(s=>s[1]==="QUEUE-OK"),false);
+  }
+}
+async function confirmAuto(t){
+  const q=t.api;
+  await observe(t,completed,7999);
+  t.advance(1);q.updateGenerationState();await t.wait(500);
+  assert.deepEqual(t.sent.filter(s=>s[1]==="QUEUE-OK"),[["/c/a","QUEUE-OK",0]]);
+}
+for(const mode of ["manual","queued"]){
+ for(const ms of [7900,8200,12000,42000,300000]){
+  test(mode+" Worked with copy holds for "+ms+"ms, then auto-advances on terminal turn",async()=>{
+    const t=await running(mode);
+    await observe(t,progress,ms);
+    t.api.resumeQueue();await t.api.maybeRunQueue();assert.equal(t.editor.value,"");
+    t.busy(true);t.api.updateGenerationState();t.busy(false);
+    await confirmAuto(t);
+  });
+ }
+ test(mode+" work marker vanishes, rating buttons persist, no early release",async()=>{
+   const t=await running(mode);
+   await observe(t,progress,2000);
+   await observe(t,{...progress,work:false,final:true},42000);
+   await confirmAuto(t);
+ });
+}
+test("work flag survives reload and cannot leak into another chat",async()=>{
+ const t=await running("manual");await observe(t,progress,4000);
+ const r=tab(1,"/c/a",t.store);
+ assert.equal(r.api.state.workSeen,true);
+ await observe(r,{...progress,work:false,final:true},20000);
+ r.nav("/c/b");assert.ok(!r.api.state.workSeen);
+});
+test("revoke proof before click, then stay paused",async()=>{
+ const t=await running("manual");await observe(t,completed,7999);
+ t.advance(1);t.api.updateGenerationState();await flush();
+ assert.equal(t.editor.value,"QUEUE-OK");
+ t.turn({...completed,terminal:false,work:false});
+ await t.wait(500);assert.equal(t.sent.length,0);assert.equal(t.api.state.queueBlocked,true);
+});
+test("review requires a deliberate local click, cannot cover a later answer",async()=>{
+ const t=await running("manual");await observe(t,progress,12000);
+ const q=t.api;q.verifyAnswer({isTrusted:false});await observe(t,progress,10000);
+ q.verifyAnswer({isTrusted:true});await observe(t,{...progress,signature:"other"},12000);
+ q.verifyAnswer({isTrusted:true});t.advance(8000);q.updateGenerationState();await t.wait(500);
+ assert.equal(t.sent.length,1);
+});
+test("renewed tool activity revokes a manual confirmation",async()=>{
+ const t=await running("manual");await observe(t,progress,12000);
+ t.api.verifyAnswer({isTrusted:true});t.busy(true);t.api.updateGenerationState();t.busy(false);
+ await observe(t,progress,42000);
 });

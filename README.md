@@ -10,6 +10,16 @@ Prompt & Leave, ChatGPT Queue is a lightweight Chrome extension that adds a reli
 
 It is designed for people who keep several ChatGPT conversations running at once and do not want to babysit every response.
 
+## 2.1.1 · Work Mode completion
+
+The extension remembers Work Mode activity for that chat in this tab, including a reload. A Worked label, a single Copy button, a disappearing Stop button, and a quiet interval cannot by themselves release a queue. A normal chat needs the newest assistant answer, its own Copy and rating controls or an explicit end marker, a corresponding user turn and no active tool or error UI.
+
+Once Work activity is detected, automatic continuation requires Copy plus an explicit final channel or successful end state on the latest answer or turn. The extension checks rendered attributes such as `data-turn-status`, `data-turn-complete`, `data-turn-end` and `data-message-channel`. These are conservative checks against possible UI variants. They are not a supported server completion API and a given ChatGPT build may expose none of them. A tool or step finishing does not qualify. The stability interval remains eight seconds.
+
+If the latest answer has Copy but lacks enough evidence, open **Queue** and look for **Confirm finished…**. Only confirm once the final answer is present and all tasks have finished. Review applies to that answer only. A changed answer or renewed work revokes it. **Run Next** cannot bypass this check. When Copy or the response itself is missing, the queue stays on hold. On recovery, check for already sent items and remove those before resuming.
+
+Upgrade from 2.1.0 after finishing or backing up pending items. Replace the files in the existing extension directory, click Reload in `chrome://extensions`, then refresh all ChatGPT tabs. Keep one copy enabled per browser profile. The manifest key and permissions are unchanged.
+
 ## V2.1 floating monitor
 
 The draggable panel sits on ChatGPT pages and lists ChatGPT tabs across windows in the current Chrome profile. Click a row to focus it or **≡** to see its queue. The minus button minimizes it to a counter. **Active only** filters idle and unknown rows. Use **⋯** to edit a display name or group, move a chat up or down within its pin tier, pin, hide or mark Pending. **Hidden** lets you unhide items. Pending is a local reminder and never runs or pauses prompts. Working or urgent statuses retain priority over the reminder. Chats open twice can share a label while keeping separate queues.
@@ -187,7 +197,7 @@ Chrome may also suspend or discard background tabs under heavy memory pressure. 
 
 ## Current version
 
-**v2.1.0**
+**v2.1.1**
 
 Current focus:
 

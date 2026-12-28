@@ -147,6 +147,7 @@
     if (next === conversationKey) return true;
 
     const previous = conversationKey;
+    const carryWork=previous==="new-chat" && next.startsWith("conversation:") && state.workSeen;
     const newStart=previous==="new-chat" && next.startsWith("conversation:") && isGenerating()?state.startedAt:0;
     // A route change alone cannot prove which conversation a first send created.
     {
@@ -171,7 +172,7 @@
         state.activeQueueItemId = null;
       }
       if(previous==="new-chat"){
-        state.startedAt=0;state.stopped=false;state.priorId=null;
+        state.startedAt=0;state.stopped=false;state.priorId=null;state.workSeen=false;
       }
       persistState();
       conversationKey = next;
@@ -185,6 +186,8 @@
       batchCompleted = 0;
       awaitingFinalResponse = false;
       lastSentAt = 0;
+      if(carryWork){state.workSeen=true;persistState();}
+      forgetReview();
       if(newStart&&!state.startedAt){state.startedAt=newStart;persistState();}
       lastFinal=null;baseline=state.priorId?{id:state.priorId}:null;phase="";unverifiedSince=0;resetCandidate();
       generationState=state.startedAt?"working":"idle";
@@ -1016,7 +1019,65 @@
   // Only a new, settled assistant turn can retire a FIFO item. A quiet gap is
   // not a completion signal. Keep the baseline in memory, never in sync storage.
   let lastFinal=null, baseline=null, phase="", confirmed="", lastReport="", unverifiedSince=0;
-  const readTurn=()=>CQTurn.read();
+  // Work can lose its visible badge between tool calls. Remember this for the
+  // conversation in this tab (including reloads). Never sync the flag or text.
+  let reviewed="", reviewCandidate="", reviewSince=0;
+  function forgetReview(){
+    reviewed="";reviewCandidate="";reviewSince=0;
+    if(panel)panel.querySelector("#cq-verify").hidden=true;
+  }
+  function rememberWork(){
+    if(state.workSeen || !queueReady)return;
+    state.workSeen=true;
+    resetCandidate();
+    persistState();
+  }
+  function readTurn(){
+    const t=CQTurn.read();
+    if(t.work && conversationFromUrl()===conversationKey)rememberWork();
+    if(t.busy || !t.candidate || (reviewed && reviewed!==t.signature) ||
+      (reviewCandidate && reviewCandidate!==t.signature))forgetReview();
+    return t;
+  }
+  function hasFinish(t){
+    if(t.busy || !t.signature)return false;
+    if(t.candidate && reviewed===t.signature)return true;
+    return t.final && (!state.workSeen || t.terminal===true);
+  }
+  function reviewable(t){
+    return !!(t.candidate && !hasFinish(t) && !sameAnswer(t) &&
+      !state.stopped && !sending && state.queue.length);
+  }
+  function offerReview(t,now){
+    if(!reviewable(t)){forgetReview();return;}
+    if(reviewCandidate!==t.signature){
+      reviewCandidate=t.signature;
+      reviewSince=now;
+    }
+    if(now-reviewSince>=CFG.settleMs){
+      phase="Check final answer";
+      signal="attention";
+      if(panel)panel.querySelector("#cq-verify").hidden=false;
+    }
+  }
+  // The ordinary Run Next command, including panel messages, cannot authorize
+  // an ambiguous answer. A deliberate local click applies to this answer only.
+  function verifyAnswer(event){
+    if(!event?.isTrusted || document.hidden || !syncConversation() || visibleIssue())return;
+    const epoch=routeEpoch, current=readTurn(), id=state.queue[0]?.id;
+    if(!reviewable(current) || reviewCandidate!==current.signature ||
+       Date.now()-reviewSince<CFG.settleMs)return;
+    if(!confirm("Has this task fully finished? Check the final answer and all tool steps. Confirming can send the next queued prompt automatically."))return;
+    if(!sameRoute(epoch) || document.hidden || visibleIssue() || state.queue[0]?.id!==id)return;
+    const next=readTurn();
+    if(!reviewable(next) || current.signature!==next.signature || next.signature!==reviewCandidate)return;
+    forgetReview();
+    reviewed=next.signature;
+    signal="";
+    resetCandidate();
+    updateGenerationState();
+    render();
+  }
   function resetCandidate(){
     generationEndedAt=0;
     completionSignature="";
@@ -1027,6 +1088,7 @@
     persistState();
   }
   function beginTurn(previous){
+    forgetReview();
     state.priorId=previous?.id||null;
     baseline=previous ? {id:previous.id,userId:previous.userId,signature:previous.signature} : null;
     resetCandidate();
@@ -1050,9 +1112,10 @@
   function safeToStage(turn){
     if(turn.busy || state.stopped || state.startedAt || generationState==="working")return false;
     if(turn.blank)return conversationKey==="new-chat";
-    return turn.final && turn.signature===confirmed;
+    return hasFinish(turn) && turn.signature===confirmed;
   }
   function interrupt(reason){
+    forgetReview();
     resetCandidate();
     baseline=null;
     phase="";
@@ -1089,7 +1152,7 @@
     }
     if(sending)return;
     const working=generationState==="working";
-    if(!t.final || sameAnswer(t)){
+    if(!hasFinish(t) || sameAnswer(t)){
       resetCandidate();
       if(!working && !state.queue.length){phase="";signal="";unverifiedSince=0;}
       if(working || (state.queue.length && !state.queueBlocked && conversationKey!=="new-chat")){
@@ -1100,10 +1163,12 @@
           signal="attention";
         }
       }
+      offerReview(t,now);
       reportIfChanged();
       return;
     }
     unverifiedSince=0;
+    if(reviewCandidate)forgetReview();
     if(signal==="attention")signal="";
     if(t.signature!==completionSignature || !generationEndedAt){
       confirmed="";
@@ -1171,18 +1236,26 @@
     transcriptObserver?.disconnect();
     transcript=main;
     transcriptObserver=new MutationObserver(records=>{
-      if(!queueReady || !generationEndedAt)return;
+      if(!queueReady || conversationFromUrl()!==conversationKey)return;
+      // Capture short-lived work indicators even between fallback checks.
+      if(!state.workSeen && records.some(r=>[...r.addedNodes,...r.removedNodes].some(n=>
+        n.nodeType===1 && (n.matches?.('[data-testid="agent-progress"],[data-testid="tool-progress"],[data-testid="work-summary"]') ||
+        (n.matches?.('summary,button,[role="status"]') && /^worked\b/i.test(n.textContent.trim())))))){
+        rememberWork();
+      }
+      if(!generationEndedAt && !reviewCandidate && !reviewed)return;
       for(const r of records){
         const el=r.target.nodeType===1?r.target:r.target.parentElement;
         if(el?.closest("form,#cq-extension-panel,[contenteditable=true]"))continue;
         if(r.type==="attributes" || el?.closest('[data-message-author-role], [data-turn]') ||
           [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1 && n.matches('article,section,[data-message-author-role],[data-testid*="progress"],[data-turn]'))){
-          resetCandidate();break;
+          resetCandidate();forgetReview();break;
         }
       }
     });
     transcriptObserver.observe(main,{subtree:true,childList:true,characterData:true,attributes:true,
-      attributeFilter:["data-streaming","data-is-streaming","data-message-streaming","aria-busy"]});
+      attributeFilter:["data-streaming","data-is-streaming","data-message-streaming","aria-busy",
+        "data-turn-status","data-turn-end","data-turn-complete","data-message-channel","data-work-mode","data-mode"]});
   }
   function attachComposerObserver() {
     watchTranscript();
@@ -1235,6 +1308,7 @@
 
   function resumeQueue(){
     if(!syncConversation() || state.activeQueueItemId || sending || isGenerating() || generationState==="working" || visibleIssue())return;
+    if(reviewCandidate)return;
     if(state.stopped || signal==="attention"){
       if(!confirm("Check that ChatGPT has finished. Remove any already sent item before resuming."))return;
       state.stopped=false;signal="";state.priorId=null;state.startedAt=0;generationState="idle";baseline=null;resetCandidate();
@@ -1266,6 +1340,7 @@
       <input id="cq-file" type="file" accept="image/*" multiple style="display:none!important">
       <div id="cq-draft" style="display:flex;flex-wrap:wrap;gap:7px;margin-top:8px"></div>
       <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px"><button id="cq-add" style="${buttonCss(true)}">Add</button><button id="cq-clear" style="${buttonCss()}">Clear</button><button id="cq-run" style="${buttonCss()}">Run Next</button></div>
+      <button hidden id="cq-verify" style="${buttonCss(true)};margin-top:8px">Confirm finished…</button>
       <div id="cq-status" style="margin-top:11px;color:#aaa;font-size:12px"></div>
       <button id="cq-recover" style="${buttonCss()};display:none">Review remaining new-chat queue</button>
       <button id="cq-restore-legacy" style="${buttonCss()};display:none;margin-top:7px">Recover old queue (manual)</button>
@@ -1275,6 +1350,7 @@
     input=panel.querySelector("#cq-input"); listEl=panel.querySelector("#cq-list"); statusEl=panel.querySelector("#cq-status"); draftEl=panel.querySelector("#cq-draft"); filePicker=panel.querySelector("#cq-file");
     panel.querySelector("#cq-settings").append(makeToggle("notifyWhenFinished","Notify when finished"),makeToggle("notifyOnlyWhenInactive","Only when tab isn't active"),makeToggle("showStatusInTab","Show status in tab title"),makeToggle("showStatusFavicon","Show status favicon"),makeToggle("playSound","Play short sound"));
     panel.querySelector("#cq-close").onclick=hidePanel;
+    panel.querySelector("#cq-verify").onclick=verifyAnswer;
     panel.querySelector("#cq-add").onclick=addDraftToQueue;
     panel.querySelector("#cq-clear").onclick=clearQueue;
     panel.querySelector("#cq-run").onclick=()=>{if(!syncConversation())return;resumeQueue();};
@@ -1330,6 +1406,7 @@
   }
   async function clearQueue(){
     if (!syncConversation()) return;
+    forgetReview();
     state.clicked=null;
     const oldItems = state.queue;
     // Clear synchronously so an async IndexedDB deletion cannot affect a
@@ -1347,7 +1424,10 @@
 
   function render(){
     if(!panel)return;
-    statusEl.textContent = queueReady
+    const showReview=reviewCandidate && state.queue.length && !sending &&
+      Date.now()-reviewSince>=CFG.settleMs && signal==="attention";
+    panel.querySelector("#cq-verify").hidden=!showReview;
+    statusEl.textContent = showReview ? "Waiting for proof of completion. Check the final answer before confirming." : queueReady
       ? `${currentStatus()} · ${state.queue.length} queued${state.queueBlocked ? " · stopped (Run Next to resume)" : ""}`
       : "Verifying tab identity… Queue execution disabled until ready";
     panel.querySelector("#cq-recover").style.display = !state.queue.length && newChatQueue()?.queue.length>1 ? "block" : "none";
