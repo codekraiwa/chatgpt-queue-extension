@@ -231,11 +231,7 @@ with sync_playwright() as pw:
       const panel=document.createElement('div');panel.id='cq-extension-panel';
       panel.innerHTML='<textarea id="cq-input">KEEP</textarea>';document.body.append(panel);
     }""")
-    # Explicit Chrome background tab, independent of headless visibility.
-    with ctx.expect_page() as idle_event:
-        sw.evaluate("""async()=>{await chrome.tabs.create({url:'https://chatgpt.com/c/RefreshMe',active:false})}""")
-    idle_page=idle_event.value
-    idle_page.wait_for_selector('#prompt-textarea')
+    idle_page=chat('/c/RefreshMe')
     protected=chat('/c/ProtectMe')
     protected.fill('#prompt-textarea','DRAFT-KEEP')
     idle_page.evaluate('window.probe=true')
@@ -255,11 +251,23 @@ with sync_playwright() as pw:
     assert idle_page.evaluate('window.probe')
     expect(offline.locator('#cq-multichat')).to_have_count(1)
     print('PASS reconnect missing receiver, no navigation, repeat click, unsaved editor preserved')
+    # Headless can assign each page its own window. Place both fixture
+    # pages in one Chrome window with the draft selected.
+    sw.evaluate("""async()=>{
+      const [idle]=await chrome.tabs.query({url:'https://chatgpt.com/c/RefreshMe'});
+      const [keep]=await chrome.tabs.query({url:'https://chatgpt.com/c/ProtectMe'});
+      if(idle.windowId!==keep.windowId)
+        await chrome.tabs.move(idle.id,{windowId:keep.windowId,index:-1});
+      await chrome.tabs.update(keep.id,{active:true});
+    }""")
+    panel.bring_to_front()
     print("Reload diagnostics",idle_page.evaluate("document.visibilityState"),
         sw.evaluate("""async()=>(await chrome.tabs.query({url:'https://chatgpt.com/*'}))
           .map(t=>[t.url,t.active,t.status,t.windowId])"""))
     panel.click('#repair summary')
     panel.click('#reload-all')
+    panel.wait_for_timeout(1800)
+    print("Recovery",panel.inner_text("#reload-result"),idle_page.evaluate("window.probe"))
     expect(panel.locator('#reload-result')).to_contain_text('1 refreshed',timeout=12000)
     idle_page.wait_for_function('!window.probe')
     assert offline.evaluate("window.probe && editor.value==='UNSENT' && !sent.length")
