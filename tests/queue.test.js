@@ -4,15 +4,17 @@ const assert=require("node:assert/strict");
 const vm=require("node:vm");
 const fs=require("node:fs");
 const source=fs.readFileSync(__dirname+"/../content.js","utf8");
-function tab(id=1,path="/c/a",store=new Map()){
+function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
   const sent=[], timers=[], images=new Map(), location={pathname:path};
-  let now=100000, busy=false, issue="", count=0;
+  let now=100000, busy=initialBusy, issue="", count=0;
   const editor={value:"",isConnected:true,closest:()=>null};
   const send={isConnected:true,getClientRects:()=>[1],click(){
     sent.push([location.pathname,editor.value,count]);editor.value="";count=0;editor.afterClick?.();
   }};
+  let turn={final:true,id:"0",userId:"u0",signature:"0"};
   const env={
-    crypto,location,console,Date:{now:()=>now},document:{title:"Chat",readyState:"complete",addEventListener(){}},
+    CQTurn:{read:()=>({...turn,busy}),isSend:()=>true},
+    crypto,location,console,Date:{now:()=>now},document:{title:"Chat",readyState:"complete",querySelectorAll:()=>[],addEventListener(){}},
     chrome:{runtime:{id:"extension",onMessage:{addListener(){}}}},
     history:{},window:{addEventListener(){}},localStorage:{getItem:()=>null,setItem(){}},
     sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k),
@@ -25,18 +27,19 @@ function tab(id=1,path="/c/a",store=new Map()){
     getComposer=()=>editor;getSendButton=()=>send;isGenerating=getBusy;visibleIssue=getIssue;
     captureQueueEditorFocus=restoreQueueEditorFocus=()=>{};
     setComposerText=t=>editor.value=t;attachmentCount=getCount;
-    latestAssistantSignature=()=>"answer";
+
     dbGet=async id=>images.get(id);dbDelete=async id=>images.delete(id);
     uploadImages=async records=>{attach(records.length);await sleep(1000)};
     ownerTabId=owner;queueReady=true;state=loadState();ensureSafeRestoredState();
-    globalThis.api={syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
+    generationState=state.startedAt?"working":"idle";
+    globalThis.api={interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
       clearQueue,removeQueueItem,moveQueueItem,resumeQueue,newChatQueue,currentStatus,
       get state(){return state},get token(){return routeToken},get route(){return conversationKey},
       add(text,images=[]){state.queue.push({id:crypto.randomUUID(),text,images});saveState();}};
   })();`,env);
   const api=env.api;
   function advance(ms){now+=ms}
-  advance(2000);
+  advance(2000);api.updateGenerationState();advance(8000);api.updateGenerationState();
   async function wait(ms){
     await new Promise(setImmediate);
     const i=timers.findIndex(t=>t[1]===ms);
@@ -45,11 +48,11 @@ function tab(id=1,path="/c/a",store=new Map()){
   }
   async function finish(){
     busy=true;api.updateGenerationState();assert.equal(api.currentStatus(),"working");
-    busy=false;api.updateGenerationState();advance(2199);api.updateGenerationState();
+    turn={final:true,userId:"u"+now,id:String(now),signature:String(now)};busy=false;api.updateGenerationState();advance(7999);api.updateGenerationState();
     assert.equal(api.currentStatus(),"working");advance(1);api.updateGenerationState();
     await new Promise(setImmediate);advance(4000);
   }
-  return {api,editor,sent,store,images,wait,advance,finish,issue:v=>issue=v,
+  return {api,editor,busy:v=>busy=v,turn:v=>turn=v,sent,store,images,wait,advance,finish,issue:v=>issue=v,
     nav:p=>{location.pathname=p;api.syncConversation();},
     message:text=>({id:crypto.randomUUID(),tabId:id,route:api.route,token:api.token,text}),
     async run(){const p=api.maybeRunQueue();await wait(500);await p;}};
@@ -119,8 +122,58 @@ test("unconfirmed send timeout does not repeat",async()=>{
 test("synchronous navigation inside click leaves the next blank chat usable",async()=>{
   const t=tab(1,"/");t.api.add("first");t.api.add("private");
   t.editor.afterClick=()=>t.nav("/c/generated");
-  await t.run();t.nav("/");t.advance(2000);
+  await t.run();t.nav("/");t.advance(2000);t.turn({blank:true});
   assert.equal(t.api.state.queueBlocked,false);
   t.editor.afterClick=null;t.api.add("another");await t.run();
   assert.deepEqual(t.sent,[["/","first",0],["/","another",0]]);
+});
+
+
+test("Worked, long quiet gap, Searching, partial output, then final answer",async()=>{
+  const t=tab(), q=t.api;
+  q.add("one");q.add("two");await t.run();
+  const tick=(ms=0)=>{t.advance(ms);q.updateGenerationState();};
+  t.busy(true);tick();t.busy(false);
+  t.turn({id:"partial",signature:"Worked",final:false});tick();tick(42000);
+  assert.equal(q.currentStatus(),"attention");
+  assert.equal(q.state.queue.length,2);
+  assert.ok(q.state.activeQueueItemId);await q.maybeRunQueue();
+  t.busy(true);tick();t.busy(false);
+  t.turn({id:"p",userId:"u1",signature:"text",final:true});tick();tick(7900);
+  t.busy(true);tick();t.busy(false);tick(2000);
+  t.turn({id:"f",userId:"u1",signature:"new",final:true});tick();tick(7999);
+  assert.equal(t.sent.length,1);assert.equal(q.state.queue.length,2);
+  tick(1);await t.wait(500);assert.deepEqual(t.sent.map(x=>x[1]),["one","two"]);
+});
+test("previous answer with copy controls never releases next item",async()=>{
+  const t=tab(),q=t.api;q.add("one");q.add("two");await t.run();
+  t.busy(true);q.updateGenerationState();t.busy(false);q.updateGenerationState();
+  t.advance(10000);q.updateGenerationState();await q.maybeRunQueue();
+  assert.equal(t.sent.length,1);assert.equal(q.state.queue.length,2);
+});
+test("stop from user holds both running and waiting tasks",async()=>{
+  const t=tab(),q=t.api;q.add("one");q.add("two");await t.run();q.interrupt("stopped");
+  t.turn({id:"cut",signature:"aborted",final:true});q.updateGenerationState();
+  t.advance(40000);q.updateGenerationState();await q.maybeRunQueue();
+  assert.equal(q.currentStatus(),"stopped");assert.equal(q.state.queue.length,2);assert.equal(t.sent.length,1);
+});
+test("busy resumes while staging, never click stop or send",async()=>{
+  const t=tab();t.api.add("hold");const pending=t.api.maybeRunQueue();
+  t.busy(true);await t.wait(500);await pending;assert.equal(t.sent.length,0);assert.equal(t.api.state.queueBlocked,true);
+});
+test("unknown final on saved chat blocks initial queue and run next",async()=>{
+  const t=tab();t.turn({blank:true});t.api.add("hold");t.api.resumeQueue();
+  await t.api.maybeRunQueue();assert.equal(t.api.state.activeQueueItemId,null);
+});
+test("draft status and retained start time in content session",()=>{
+  const t=tab();t.editor.value="unsent";assert.equal(t.api.currentStatus(),"draft");
+  t.editor.value="";t.busy(true);t.api.updateGenerationState();const start=t.api.state.startedAt;
+  const r=tab(1,"/c/a",t.store,true);assert.equal(r.api.state.startedAt,start);assert.ok(start>0);
+});
+
+test("new assistant content for the previous user turn cannot release the queue",async()=>{
+  const t=tab(),q=t.api;q.add("one");q.add("two");await t.run();
+  t.turn({id:"new",userId:"u0",signature:"earlier response resumed",final:true});
+  q.updateGenerationState();t.advance(20000);q.updateGenerationState();await q.maybeRunQueue();
+  assert.equal(t.sent.length,1);assert.equal(q.state.queue.length,2);
 });

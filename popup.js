@@ -103,11 +103,11 @@ backBtn.onclick = () => {
 
 const el=id=>document.getElementById(id);
 const api=msg=>chrome.runtime.sendMessage(msg);
-const labels={error:'Error',retry:'Retry',attention:'Needs input',done:'Done',paused:'Paused',
+const labels={stopped:'Stopped',draft:'Draft',pending:'Pending',error:'Error',retry:'Retry',attention:'Attention',done:'Done',paused:'Paused',
   working:'Working',sending:'Sending',queued:'Queued',idle:'Idle',unknown:'Reload tab'};
 const rank=t=>Object.keys(labels).indexOf(t.status);
 const key=t=>t.route?.startsWith('conversation:')?t.route:'tab-'+t.tabId;
-let prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
+let locked=false, prefs={}, tabs=[], events=[], filter='All', target=null, revision=0, drag=null;
 const pref=t=>prefs[key(t)]||{};
 const name=t=>pref(t).alias||t.title||'New chat';
 const group=t=>prefs.mode==='none'?'By priority':prefs.mode==='window'?'Window '+t.windowId:
@@ -129,6 +129,7 @@ function button(label,title,action){
   return b;
 }
 function save(patch){
+  if(locked)return notify('Unlock the floating monitor to edit layout.');
   Object.assign(prefs,patch);
   chrome.storage.local.set({dashboard:prefs});
   draw();
@@ -145,7 +146,7 @@ function settings(t){
   dialog.onclose=()=>{
     if(dialog.returnValue!=='save')return;
     const folder=el('folder').value.trim();
-    save({[key(t)]:{folder,alias:el('alias').value.trim(),pin:el('pin').checked,hide:el('hide').checked},
+    save({[key(t)]:{...p,folder,alias:el('alias').value.trim(),pin:el('pin').checked,hide:el('hide').checked},
       groups:[...new Set([...(prefs.groups||[]),folder].filter(Boolean))]});
   };
   dialog.showModal();
@@ -209,12 +210,14 @@ function clock(ts){
 function row(t){
   const card=node('div','','entry'+(t.active?' current':''));
   card.dataset.state=t.status;
-  card.draggable=true;
+  card.draggable=!locked;
   card.ondragstart=e=>{drag=t;e.dataTransfer.setData('text/plain',name(t));};
   card.ondragend=()=>{drag=null;};
   const focus=button('',t.title+' · '+(t.route||'')+' · Tab '+t.tabId,()=>api({type:'CQ_FOCUS_TAB',tabId:t.tabId}));
   focus.className='go';
   const info=node('span',labels[t.status]||'Idle','detail');
+  if(t.phase&&t.status==='working')info.append(' · '+t.phase);
+  if(pref(t).pending)info.append(' · Pending');
   if(t.startedAt){
     const timer=node('time',' · '+clock(t.startedAt));
     timer.dataset.start=t.startedAt;
@@ -236,14 +239,15 @@ function row(t){
     await api({type:'CQ_COMMAND',tabId:t.tabId,command:'togglePanel'});
   });
   card.append(focus);
-  if(t.queueCount && ['paused','queued'].includes(t.status) && t.route?.startsWith('conversation:')){
+  if(t.queueCount && ['paused','queued','stopped'].includes(t.status) && t.route?.startsWith('conversation:')){
     card.append(button('▶','Run next · '+name(t),async()=>{
-      if(t.status==='paused')await api({type:'CQ_FOCUS_TAB',tabId:t.tabId});
+      if(t.status!=='queued')await api({type:'CQ_FOCUS_TAB',tabId:t.tabId});
       const result=await api({type:'CQ_QUICK',command:'runNext',tabId:t.tabId,token:t.token,route:t.route});
       if(!result?.ok)notify(result?.error||'Check this chat before resuming.');
     }));
   }
-  card.append(add,open,button('⋯','Edit · '+name(t),()=>settings(t)));
+  card.append(add,open);
+  if(!locked)card.append(button('⋯','Edit · '+name(t),()=>settings(t)));
   return card;
 }
 function draw(){
@@ -251,9 +255,9 @@ function draw(){
   el('group').value=prefs.mode||'project';
   const query=el('find').value.trim().toLowerCase();
   const count=states=>tabs.filter(t=>states.includes(t.status)).length;
-  summaryEl.textContent=count(['error','retry','attention','paused'])+' need you · '+count(['done'])+' done · '+count(['working','sending'])+' running';
-  const rules={All:t=>true,Active:t=>!['idle','unknown'].includes(t.status),Done:t=>t.status==='done',
-    Pinned:t=>pref(t).pin,Hidden:t=>pref(t).hide,History:()=>false};
+  summaryEl.textContent=count(['error','retry','attention','paused','stopped'])+' need you · '+count(['done'])+' done · '+count(['working','sending'])+' running';
+  const rules={All:t=>true,Active:t=>pref(t).pending||!['idle','unknown'].includes(t.status),Done:t=>t.status==='done',
+    Pending:t=>pref(t).pending,Pinned:t=>pref(t).pin,Hidden:t=>pref(t).hide,History:()=>false};
   el('filters').replaceChildren(...Object.keys(rules).map(k=>{
     const b=button(k,k,()=>{filter=k;draw();});
     b.setAttribute('aria-pressed',k===filter);
@@ -268,10 +272,11 @@ function draw(){
     return;
   }
   const groups=new Map();
+  const ord=t=>prefs.order?.indexOf(key(t))>=0?prefs.order.indexOf(key(t)):Infinity;
   const ordered=tabs.filter(t=>rules[filter](t) && (filter==='Hidden'||!pref(t).hide) &&
     (!prefs.hideIdle||filter!=='All'||t.status!=='idle') &&
     [name(t),t.title,group(t),t.route].join(' ').toLowerCase().includes(query))
-    .sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||rank(a)-rank(b)||b.updatedAt-a.updatedAt);
+    .sort((a,b)=>Number(!!pref(b).pin)-Number(!!pref(a).pin)||(prefs.mode==='none'?0:ord(a)-ord(b))||rank(a)-rank(b)||b.updatedAt-a.updatedAt);
   for(const t of ordered){
     if(!groups.has(group(t)))groups.set(group(t),[]);
     groups.get(group(t)).push(t);
@@ -305,16 +310,17 @@ function draw(){
 let lastSnapshot;
 async function load(){
   const id=++revision;
-  const [data,local]=await Promise.all([api({type:'CQ_GET_TABS'}),chrome.storage.local.get('dashboard')]);
+  const [data,local]=await Promise.all([api({type:'CQ_GET_TABS'}),chrome.storage.local.get(['dashboard','cqLock'])]);
   if(id!==revision)return;
   if(!data?.ok)return notify('Could not refresh. Try again.');
-  const snapshot=JSON.stringify([data,local.dashboard],(k,v)=>k==='updatedAt'?undefined:v);
+  const snapshot=JSON.stringify([data,local.dashboard,local.cqLock],(k,v)=>k==='updatedAt'?undefined:v);
   if(snapshot===lastSnapshot)return;
   lastSnapshot=snapshot;
-  tabs=data.tabs;events=data.activity;prefs=local.dashboard||{};
+  locked=!!local.cqLock;tabs=data.tabs;events=data.activity;prefs=local.dashboard||{};
   draw();
 }
 chrome.runtime.onMessage.addListener(m=>{if(m.type==='CQ_CHANGED')load();});
-chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.dashboard)load();});
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&(changes.dashboard||changes.cqLock))load();});
 setInterval(()=>document.querySelectorAll('time').forEach(t=>t.textContent=' · '+clock(+t.dataset.start)),1000);
 load();
+

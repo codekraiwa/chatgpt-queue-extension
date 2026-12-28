@@ -11,16 +11,27 @@ fixture = """<!doctype html><meta charset=utf-8><title>CHAT</title>
 <button type=button data-testid="send-button">Send</button></form></main>
 <script>
 window.sent=[];
+function addTurn(role,text){
+ const article=document.createElement('article');article.dataset.turn=role;
+ const msg=document.createElement('p');msg.dataset.messageAuthorRole=role;
+ msg.dataset.messageId=crypto.randomUUID();msg.textContent=text;article.append(msg);
+ if(role==='assistant'){
+   const copy=document.createElement('button');copy.dataset.testid='copy-turn-action-button';
+   copy.textContent='Copy';article.append(copy);
+ }
+ document.querySelector('main').append(article);
+}
+if(location.pathname!='/'){addTurn('user','hello');addTurn('assistant','Ready');}
 const f=document.querySelector('form'), editor=f.querySelector('textarea'), photo=f.querySelector('input');
 photo.onchange=()=>{for(const file of photo.files){
  const img=new Image(24,24); img.src=URL.createObjectURL(file); f.append(img);
 }};
 f.querySelector('button').onclick=()=>{
  sent.push([location.pathname,editor.value,Array.from(photo.files,x=>x.name)]);
+ addTurn('user',editor.value||'Image');
  photo.value=''; f.querySelectorAll('img').forEach(i=>i.remove()); editor.value='';
  const stop=document.createElement('button');stop.dataset.testid='stop-button';stop.textContent='Stop';f.append(stop);
- setTimeout(()=>{stop.remove();let ans=document.createElement('p');ans.dataset.messageAuthorRole='assistant';
- ans.textContent='Finished '+sent.length;document.querySelector('main').append(ans)},700);
+ setTimeout(()=>{stop.remove();addTurn('assistant','Finished '+sent.length);},700);
 };
 </script>"""
 
@@ -42,6 +53,7 @@ with sync_playwright() as pw:
     panel.set_viewport_size({'width':330,'height':700})
     panel.goto(sw.url.replace('background.js','popup.html'))
     panel.wait_for_timeout(1300)
+    expect(a.locator("#cq-multichat")).to_be_attached()
     print(panel.locator('body').inner_text())
     def draft(title,msg):
         panel.locator('button[title^="Quick queue"]').filter(visible=True).first.wait_for()
@@ -65,8 +77,8 @@ with sync_playwright() as pw:
     panel.set_input_files('#photos',root/'icon16.png')
     submit()
     panel.screenshot(path='/tmp/dashboard.png')
-    a.wait_for_function('sent.length>=2',polling=50,timeout=15000)
-    b.wait_for_function('sent.length>=1',polling=50,timeout=12000)
+    a.wait_for_function('sent.length>=2',polling=50,timeout=32000)
+    b.wait_for_function('sent.length>=1',polling=50,timeout=22000)
     assert sent(a)==[['/c/Alpha','one',[]],['/c/Alpha','two',[]]],sent(a)
     assert sent(b)==[['/g/g-p-123-business/c/Beta','picture',['icon16.png']]],sent(b)
     print('PASS parallel FIFO, background focus change, image')
@@ -83,6 +95,7 @@ with sync_playwright() as pw:
     b.evaluate("""editor.addEventListener('input',()=>{
         if(editor.value==='switch')setTimeout(()=>history.pushState({},'', '/c/Other'),50)
     })""")
+    b.wait_for_timeout(10000)
     draft('Beta','switch')
     submit()
     b.wait_for_function("location.pathname==='/c/Other'",polling=50)
@@ -114,6 +127,7 @@ with sync_playwright() as pw:
     expect(new.locator('#cq-list > div')).to_have_count(2)
     new.evaluate("""() => {
         f.querySelector('[data-testid=stop-button]').remove();
+        addTurn('user','earlier');addTurn('assistant','Ready');
         f.querySelector('button').addEventListener('click',()=>history.pushState({},'', '/c/Unrelated'),{once:true});
     }""")
     new.wait_for_function("sent.length===1",timeout=16000,polling=40)
@@ -127,7 +141,8 @@ with sync_playwright() as pw:
     expect(new.locator('#cq-status')).to_contain_text('paused')
     expect(new.locator('#cq-list')).to_contain_text('review me')
     new.click('#cq-run')
-    new.wait_for_function("sent.length===2",timeout=12000,polling=50)
+    new.wait_for_function("sent.length===2",timeout=22000,polling=50)
     assert sent(new)==[['/','first',[]],['/c/Confirmed','review me',[]]],sent(new)
     print("PASS original header, Add, remove, new-chat isolation, explicit recovery and Run Next")
     ctx.close()
+

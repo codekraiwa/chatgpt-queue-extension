@@ -1,4 +1,5 @@
 const tabState = new Map();
+const reloadTimers = new Map();
 const notificationToTab = new Map();
 
 function notificationTabId(notificationId) {
@@ -23,7 +24,10 @@ const GLOBAL_SETTINGS_DEFAULTS = {
 async function getGlobalSettings() {
   const stored = await chrome.storage.sync.get('cqGlobalSettings');
   const current = stored.cqGlobalSettings || {};
-  const merged = { ...GLOBAL_SETTINGS_DEFAULTS, ...current };
+  const merged = { ...GLOBAL_SETTINGS_DEFAULTS };
+  for(const k of Object.keys(merged)){
+    if(typeof current[k]===typeof merged[k])merged[k]=current[k];
+  }
 
   // One-time loud-sound migration for existing installs that still carry
   // the older quiet defaults. Users can change these again afterwards.
@@ -48,7 +52,10 @@ async function getGlobalSettings() {
 }
 
 async function setGlobalSettings(patch) {
-  const next = { ...(await getGlobalSettings()), ...(patch || {}) };
+  const next = await getGlobalSettings();
+  for(const k of Object.keys(GLOBAL_SETTINGS_DEFAULTS)){
+    if(typeof patch[k]===typeof GLOBAL_SETTINGS_DEFAULTS[k])next[k]=patch[k];
+  }
   await chrome.storage.sync.set({ cqGlobalSettings: next });
   const tabs = await chrome.tabs.query({ url: ["https://chatgpt.com/*"] });
   await Promise.allSettled(tabs.map(tab => chrome.tabs.sendMessage(tab.id, { type: 'CQ_GLOBAL_SETTINGS_CHANGED', settings: next })));
@@ -141,12 +148,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const previous = tabState.get(tabId);
     const now = Date.now();
     const same = previous?.token === msg.token;
+    const prior=reloadTimers.get(tabId);
+    const restored=prior && prior.route===msg.route && now-prior.at<60000 ? prior.start : 0;
+    if(msg.status==="working" || msg.status==="done" || prior?.route!==msg.route) reloadTimers.delete(tabId);
     const row = {
       tabId, title: msg.title, url: sender.tab.url, route: msg.route, token: msg.token,
       project: msg.project, documentId: sender.documentId, queueCount: msg.queueCount,
       status: msg.status, paused: msg.paused, doneUnread: msg.doneUnread,
       lastFinishedAt: msg.lastFinishedAt, updatedAt: now,
-      startedAt: msg.status === "working" ? (same && previous.startedAt || now) : 0
+      phase: msg.phase || "",
+      startedAt: msg.status === "working" ? (msg.startedAt || (same && previous.startedAt) || restored || now) : 0
     };
     tabState.set(tabId, row);
     if (same && previous.status !== row.status && attentionStates.includes(row.status)) {
@@ -324,6 +335,7 @@ chrome.windows.onFocusChanged.addListener(windowId => {
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  reloadTimers.delete(tabId);
   clearNotificationsForTab(tabId, false);
   forget(tabId);
 });
@@ -378,7 +390,7 @@ async function playCompletionBeep(settings = {}) {
 }
 
 
-const attentionStates = ["error","retry","attention","done","paused"];
+const attentionStates = ["error","retry","attention","done","paused","stopped"];
 let activity = [];
 const dirty = new Set();
 const ready = chrome.storage.session.get(["rows","activity"]).then(data => {
@@ -388,7 +400,15 @@ const ready = chrome.storage.session.get(["rows","activity"]).then(data => {
   activity = activity.concat(data.activity || []).slice(0,100);
 });
 
+// Only a visible floating monitor keeps a port. No per-tab snapshot polling.
+const panels=new Set();
+chrome.runtime.onConnect?.addListener(port=>{
+  if(port.name!=="cq-float" || !port.sender?.tab?.url?.startsWith("https://chatgpt.com/"))return;
+  panels.add(port);
+  port.onDisconnect.addListener(()=>panels.delete(port));
+});
 function invalidate() {
+  for(const port of panels)try{port.postMessage("refresh");}catch{panels.delete(port);}
   chrome.runtime.sendMessage({type:"CQ_CHANGED"}).catch(()=>{});
 }
 let pending;
@@ -409,6 +429,10 @@ function forget(id) {
 chrome.tabs.onUpdated.addListener((id,change,tab) => {
   if (!tabState.has(id) && !tab.url?.startsWith("https://chatgpt.com/")) return;
   if (change.discarded || change.status === "loading" || change.url) {
+    const prev=tabState.get(id);
+    if(prev?.startedAt && prev.route?.startsWith("conversation:") && prev.url===tab.url && !change.discarded){
+      reloadTimers.set(id,{start:prev.startedAt,route:prev.route,at:Date.now()});
+    } else if(change.url || change.discarded)reloadTimers.delete(id);
     forget(id);
     chrome.tabs.sendMessage(id,{type:"CQ_PROBE"}).catch(()=>{});
   }
@@ -448,10 +472,11 @@ chrome.commands.onCommand.addListener((name,tab)=>{
     return chrome.sidePanel.open(options);
   }
   snapshot().then(async ({tabs})=>{
-    const matches=tabs.filter(t=>name==="attention" ? ["error","retry","attention","paused"].includes(t.status) : t.status===name);
+    const matches=tabs.filter(t=>name==="attention" ? ["error","retry","attention","paused","stopped"].includes(t.status) : t.status===name);
     if(!matches.length)return;
     const target=matches[(matches.findIndex(t=>t.active)+1)%matches.length];
     await chrome.windows.update(target.windowId,{focused:true});
     await chrome.tabs.update(target.tabId,{active:true});
   }).catch(()=>{});
 });
+

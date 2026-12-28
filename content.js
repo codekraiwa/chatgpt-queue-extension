@@ -2,7 +2,7 @@
   "use strict";
 
   const CFG = {
-    settleMs: 2200,
+    settleMs: 8000,
     fallbackCheckMs: 2000,
     headerCheckMs: 3000,
     minSendGapMs: 3500,
@@ -29,6 +29,7 @@
   let routeEpoch = 0;
   let routeToken = crypto.randomUUID(), signal = "", stableAfter = Date.now()+800;
   const accepting = new Set();
+  let projectCache="";
   function projectLabel() {
     const path = location.pathname;
     const side = [...document.querySelectorAll("nav a[href],aside a[href]")];
@@ -39,7 +40,11 @@
     return anchor?.textContent.trim().slice(0,70) || project?.replace(/^g-p-[a-f0-9]+-?/i,"").replaceAll("-"," ") || "";
   }
   function visibleIssue() {
-    const visible = q=>[...document.querySelectorAll(q)].some(n=>n.getClientRects().length);
+    const turns=document.querySelectorAll('main [data-testid^="conversation-turn-"]:is(article,section),main [data-turn]');
+    const last=turns[turns.length-1];
+    const visible = q=>[...document.querySelectorAll(q)].some(n=>n.getClientRects().length &&
+      (!last || !n.closest('article,section[data-turn]') || last.contains(n)));
+    if(visible('main [data-testid="stopped-response"],main [data-testid="generation-stopped"]'))return "stopped";
     if(visible('main [data-testid="conversation-turn-error"],main [data-testid="error-message"]'))return "error";
     if(visible('main button[data-testid="retry-button"],main button[aria-label="Retry"]'))return "retry";
     if(visible('main [data-testid="approval-request"],main button[data-testid="approve-button"],[role="dialog"] button[data-testid="confirm-button"]'))return "attention";
@@ -142,6 +147,7 @@
     if (next === conversationKey) return true;
 
     const previous = conversationKey;
+    const newStart=previous==="new-chat" && next.startsWith("conversation:") && isGenerating()?state.startedAt:0;
     // A route change alone cannot prove which conversation a first send created.
     {
       if (state.queue.length) state.queueBlocked = true;
@@ -164,6 +170,9 @@
         state.queueBlocked = state.queue.length > 0;
         state.activeQueueItemId = null;
       }
+      if(previous==="new-chat"){
+        state.startedAt=0;state.stopped=false;state.priorId=null;
+      }
       persistState();
       conversationKey = next;
       nativeChatTitle = stripQueueTitle(document.title);
@@ -176,9 +185,10 @@
       batchCompleted = 0;
       awaitingFinalResponse = false;
       lastSentAt = 0;
-      generationState = "idle";
-      generationEndedAt = 0;
-      completionSignature = "";
+      if(newStart&&!state.startedAt){state.startedAt=newStart;persistState();}
+      lastFinal=null;baseline=state.priorId?{id:state.priorId}:null;phase="";unverifiedSince=0;resetCandidate();
+      generationState=state.startedAt?"working":"idle";
+      projectCache=projectLabel();
       // Do not carry any unsubmitted image draft into another conversation.
       for(const image of draftImages)dbDelete(image.id).catch(()=>{});
       draftImages = [];
@@ -237,6 +247,10 @@
       queueReady = true;
       state = loadState();
       ensureSafeRestoredState();
+      generationState=state.startedAt?"working":"idle";
+      baseline=state.priorId?{id:state.priorId}:null;
+      projectCache=projectLabel();
+      updateGenerationState();
       render();
       renderBrowserTabTitle();
       renderStatusFavicon();
@@ -718,56 +732,25 @@
       try { el.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd); } catch {}
     }
   }
-  function getSendButton() {
-    return document.getElementById("composer-submit-button")
-      || document.querySelector('button[data-testid="send-button"]')
-      || document.querySelector('button[aria-label="Send prompt"]')
-      || document.querySelector('button[aria-label^="Send"]');
-  }
-  function getStopButton() {
-    const selectors = [
-      'button[data-testid="stop-button"]',
-      'button[data-testid="stop-response-button"]',
-      'button[aria-label="Stop generating"]',
-      'button[aria-label="Stop response"]',
-      'button[aria-label="Stop streaming"]',
-      'button[aria-label^="Stop"]'
-    ];
-    for (const s of selectors) {
-      const el = document.querySelector(s);
-      if (el && el.offsetParent !== null && !el.disabled) return el;
-    }
-    return null;
-  }
-  function isGenerating() {
-    if (getStopButton()) return true;
-    const stream = document.querySelector('[data-is-streaming="true"],[data-streaming="true"]');
-    return !!(stream && stream.offsetParent !== null);
-  }
-
-  function latestAssistantSignature() {
-    const messages = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
-    const last = messages[messages.length - 1];
-    if (!last) return "no-assistant";
-
-    const text = (last.innerText || last.textContent || "").trim();
-    const tail = text.slice(-160);
-    const childCount = last.querySelectorAll("*").length;
-    return `${text.length}:${childCount}:${tail}`;
-  }
+  function getSendButton(){return CQTurn.send(getComposer());}
+  function isGenerating(){return readTurn().busy;}
   function currentStatus() {
     if (signal) return signal;
+    if (state.stopped)return "stopped";
     if (sending) return "sending";
     if (state.queueBlocked && state.queue.length) return "paused";
     if (generationState === "working") return "working";
     if (state.queue.length) return "queued";
+    if (composerText(getComposer()) || attachmentCount())return "draft";
     if (state.doneUnread) return "done";
     return "idle";
   }
   function reportStatus() {
     if (!queueReady) return;
     try {
-      chrome.runtime.sendMessage({ type:"CQ_STATUS", title:chatLabel(), queueCount:state.queue.length, status:currentStatus(), token:routeToken,route:conversationKey,project:projectLabel(),paused:!!state.queueBlocked, lastFinishedAt:state.lastFinishedAt||0, doneUnread:!!state.doneUnread });
+      projectCache=projectLabel()||projectCache;
+      lastReport=[currentStatus(),phase,state.queue.length,projectCache].join("|");
+      chrome.runtime.sendMessage({ type:"CQ_STATUS",phase,startedAt:state.startedAt||0, title:chatLabel(), queueCount:state.queue.length, status:currentStatus(), token:routeToken,route:conversationKey,project:projectCache,paused:!!state.queueBlocked, lastFinishedAt:state.lastFinishedAt||0, doneUnread:!!state.doneUnread });
     } catch {}
   }
   function notify(title, message, force=false) {
@@ -848,7 +831,7 @@
     const assertRoute = () => {
       if (!sameRoute(epoch) || location.pathname!==startPath || state !== expectedState || state.activeQueueItemId !== item.id ||
           state.queue[0] !== item || !editor || editor !== getComposer() || !editor.isConnected ||
-          isGenerating() || visibleIssue() || state.queueBlocked || !chrome.runtime.id)
+          !safeToStage(readTurn()) || visibleIssue() || state.queueBlocked || !chrome.runtime.id)
         throw new Error("Queue canceled: ChatGPT conversation changed before sending.");
     };
     const focusSnapshot = captureQueueEditorFocus();
@@ -887,10 +870,12 @@
           (editor.closest("form") && !editor.closest("form").contains(send)))
         throw Error("Review draft and attachments before continuing.");
       assertRoute();
+      const before=readTurn();
+      if(!safeToStage(before) || !CQTurn.isSend(send))throw Error("Waiting for a confirmed Send button.");
       state.clicked=item.id;
       persistState();
       submittingQueuedPrompt = true;
-      try { clicked=true;send.click(); }
+      try { beginTurn(before);clicked=true;send.click(); }
       finally { submittingQueuedPrompt = false; }
       restoreQueueEditorFocus(focusSnapshot);
       queueMicrotask(() => restoreQueueEditorFocus(focusSnapshot));
@@ -898,10 +883,8 @@
       if(!sameRoute(epoch)) return false;
       lastSentAt = Date.now();
       setTimeout(()=>{
-        if (sameRoute(epoch) && state.activeQueueItemId===item.id && generationState==="idle") {
-          state.activeQueueItemId=null;
-          state.queueBlocked=true;
-          saveState();
+        if (sameRoute(epoch) && state.activeQueueItemId===item.id && !isGenerating() && readTurn().id===before.id) {
+          interrupt("");
         }
       },30000);
       return true;
@@ -933,7 +916,7 @@
     if (Date.now()<stableAfter || document.readyState!=="complete" || visibleIssue() || signal) return;
     if (state.queueBlocked || sending || !state.queue.length) return;
     if (state.activeQueueItemId) return;
-    if (generationState === "working" || isGenerating()) return;
+    if (!safeToStage(readTurn())) return;
     if (Date.now() - lastSentAt < CFG.minSendGapMs) return;
 
     if (!batchActive) { batchActive = true; batchCompleted = 0; }
@@ -1030,70 +1013,179 @@
     notify(`ChatGPT finished — ${chatLabel()}`, "Response completed · no queue remaining.");
   }
 
-  function updateGenerationState() {
-    if (!syncConversation()) return;
-    const busy = isGenerating();
-    const issue = visibleIssue();
-    if (issue) {
-      if (signal!==issue || (state.queue.length && !state.queueBlocked)) {
-        signal=issue;
-        if (state.queue.length) state.queueBlocked=true;
-        if(!busy){generationState="idle";state.activeQueueItemId=null;}
-        saveState();
-      }
+  // Only a new, settled assistant turn can retire a FIFO item. A quiet gap is
+  // not a completion signal. Keep the baseline in memory, never in sync storage.
+  let lastFinal=null, baseline=null, phase="", confirmed="", lastReport="", unverifiedSince=0;
+  const readTurn=()=>CQTurn.read();
+  function resetCandidate(){
+    generationEndedAt=0;
+    completionSignature="";
+    confirmed="";
+  }
+  function clockStart(){
+    state.startedAt ||= Date.now();
+    persistState();
+  }
+  function beginTurn(previous){
+    state.priorId=previous?.id||null;
+    baseline=previous ? {id:previous.id,userId:previous.userId,signature:previous.signature} : null;
+    resetCandidate();
+    unverifiedSince=0;
+    signal="";
+    state.doneUnread=false;
+    state.stopped=false;
+    generationState="working";
+    phase="";
+    clockStart();
+    renderBrowserTabTitle();
+    renderStatusFavicon();
+    reportStatus();
+  }
+  function sameAnswer(turn){
+    if(!baseline)return false;
+    if(state.activeQueueItemId && state.clicked===state.activeQueueItemId &&
+       (!turn.userId || turn.userId===baseline.userId))return true;
+    return turn.id===baseline.id || turn.signature===baseline.signature;
+  }
+  function safeToStage(turn){
+    if(turn.busy || state.stopped || state.startedAt || generationState==="working")return false;
+    if(turn.blank)return conversationKey==="new-chat";
+    return turn.final && turn.signature===confirmed;
+  }
+  function interrupt(reason){
+    resetCandidate();
+    baseline=null;
+    phase="";
+    generationState="idle";
+    state.priorId=null;
+    state.startedAt=0;
+    state.doneUnread=false;
+    state.stopped=reason==="stopped";
+    signal=reason;
+    if(state.queue.length)state.queueBlocked=true;
+    state.activeQueueItemId=null;
+    saveState();
+  }
+  function updateGenerationState(){
+    if(!syncConversation())return;
+    const t=readTurn(), now=Date.now(), issue=visibleIssue();
+    if(issue){
+      if(signal!==issue || (state.queue.length && !state.queueBlocked))interrupt(issue);
       return;
     }
-    if(signal){signal="";reportStatus();}
-
-
-    if (busy) {
-      generationEndedAt = 0;
-      completionSignature = "";
-
-      if (generationState !== "working") {
-        generationState = "working";
-        if (state.doneUnread) {
-          state.doneUnread = false;
-          persistState();
+    if(state.stopped){
+      if(state.queue.length && !state.queueBlocked)interrupt("stopped");
+      return;
+    }
+    if(signal && (signal!=="attention" || state.queueBlocked)){signal="";reportStatus();}
+    if(t.busy){
+      if(generationState!=="working")beginTurn(lastFinal);
+      resetCandidate();
+      unverifiedSince=0;
+      phase=t.phase;
+      signal="";
+      reportIfChanged();
+      return;
+    }
+    if(sending)return;
+    const working=generationState==="working";
+    if(!t.final || sameAnswer(t)){
+      resetCandidate();
+      if(!working && !state.queue.length){phase="";signal="";unverifiedSince=0;}
+      if(working || (state.queue.length && !state.queueBlocked && conversationKey!=="new-chat")){
+        unverifiedSince ||= now;
+        phase="Waiting for final";
+        if(now-unverifiedSince>=30000 && !state.queueBlocked){
+          // Missing or ambiguous UI is a hold, never permission to send.
+          signal="attention";
         }
-        renderBrowserTabTitle();
-        renderStatusFavicon();
-        reportStatus();
       }
+      reportIfChanged();
       return;
     }
-
-    if (generationState === "working") {
-      // ChatGPT can remove the Stop button slightly before the final assistant
-      // DOM has finished rendering. Keep the tab in Working internally until
-      // the latest assistant message has remained unchanged for settleMs.
-      // This prevents the next queued prompt from being sent into that gap.
-      const now = Date.now();
-      const signature = latestAssistantSignature();
-
-      if (!generationEndedAt || signature !== completionSignature) {
-        generationEndedAt = now;
-        completionSignature = signature;
-        return;
-      }
-
-      if (now - generationEndedAt < CFG.settleMs) return;
-
-      generationState = "idle";
-      generationEndedAt = 0;
-      completionSignature = "";
-      if (state.queueBlocked || (state.activeQueueItemId && state.clicked!==state.activeQueueItemId)) {
-        state.activeQueueItemId=null;
-        state.queueBlocked=!!state.queue.length;
-        saveState();
-      } else onResponseFinished();
-      renderBrowserTabTitle();
-      renderStatusFavicon();
+    unverifiedSince=0;
+    if(signal==="attention")signal="";
+    if(t.signature!==completionSignature || !generationEndedAt){
+      confirmed="";
+      generationEndedAt=now;
+      completionSignature=t.signature;
+    }
+    if(now-generationEndedAt<CFG.settleMs){
+      if(working)phase="Verifying";
+      reportIfChanged();
+      return;
+    }
+    lastFinal={id:t.id,userId:t.userId,signature:t.signature};
+    confirmed=t.signature;
+    phase="";
+    if(!working){reportIfChanged();return;}
+    generationState="idle";
+    state.priorId=null;
+    state.startedAt=0;
+    baseline=null;
+    persistState();
+    if(state.queueBlocked || (state.activeQueueItemId && state.clicked!==state.activeQueueItemId)){
+      state.activeQueueItemId=null;
+      state.queueBlocked=!!state.queue.length;
+      saveState();
+    }else onResponseFinished();
+    renderBrowserTabTitle();
+    renderStatusFavicon();
+    reportStatus();
+  }
+  function reportIfChanged(){
+    if(lastReport!==[currentStatus(),phase,state.queue.length,projectCache].join("|")) {
       reportStatus();
+      if(statusEl)statusEl.textContent=[currentStatus(),phase,state.queue.length+" queued",
+        state.queueBlocked?"Check chat before Run Next":""].filter(Boolean).join(" · ");
     }
   }
+  function manualStart(){
+    if(!queueReady || submittingQueuedPrompt || !syncConversation())return;
+    if(state.activeQueueItemId || sending)interrupt("attention");
+    beginTurn(readTurn());
+  }
+  document.addEventListener("click",e=>{
+    if(!queueReady || submittingQueuedPrompt || !e.isTrusted)return;
+    const b=e.target?.closest?.("button");
+    if(!b || isQueueUiElement(b))return;
+    if(CQTurn.stop(b))interrupt("stopped");
+    else if(b===getSendButton() || /^(retry|regenerate)/.test(b.dataset.testid||""))manualStart();
+  },true);
+  document.addEventListener("submit",e=>{
+    if(e.isTrusted && !submittingQueuedPrompt && e.target.contains(getComposer()) && generationState!=="working")manualStart();
+  },true);
+  document.addEventListener("keydown",e=>{
+    if(e.isTrusted && e.key==="Enter" && !e.shiftKey && !e.isComposing &&
+       getComposer()?.contains(e.target) && getSendButton())manualStart();
+  },true);
+  document.addEventListener("input",e=>{
+    if(queueReady && !sending && getComposer()?.contains(e.target))reportIfChanged();
+  },true);
 
+  // Catch short interruptions even if the fallback interval misses them.
+  let transcriptObserver,transcript;
+  function watchTranscript(){
+    const main=document.querySelector("main");
+    if(!main || transcript===main)return;
+    transcriptObserver?.disconnect();
+    transcript=main;
+    transcriptObserver=new MutationObserver(records=>{
+      if(!queueReady || !generationEndedAt)return;
+      for(const r of records){
+        const el=r.target.nodeType===1?r.target:r.target.parentElement;
+        if(el?.closest("form,#cq-extension-panel,[contenteditable=true]"))continue;
+        if(r.type==="attributes" || el?.closest('[data-message-author-role], [data-turn]') ||
+          [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1 && n.matches('article,section,[data-message-author-role],[data-testid*="progress"],[data-turn]'))){
+          resetCandidate();break;
+        }
+      }
+    });
+    transcriptObserver.observe(main,{subtree:true,childList:true,characterData:true,attributes:true,
+      attributeFilter:["data-streaming","data-is-streaming","data-message-streaming","aria-busy"]});
+  }
   function attachComposerObserver() {
+    watchTranscript();
     composerObserver?.disconnect();
     observedComposer=getComposer();
     const composer = getComposer(); if (!composer) return;
@@ -1117,20 +1209,24 @@
       renderStatusFavicon();
       reportStatus();
     }
-    if (!composerObserver || observedComposer!==getComposer()) attachComposerObserver();
+    if(!projectCache && location.pathname.startsWith("/g/") && (projectCache=projectLabel()))reportStatus();
+    if (!composerObserver || observedComposer!==getComposer() || !transcript?.isConnected) attachComposerObserver();
   }, CFG.fallbackCheckMs);
 
   function buttonCss(primary=false) {
     return `appearance:none!important;border:1px solid ${primary?"#707070":"#444"}!important;background:${primary?"#444":"#242424"}!important;color:#f5f5f5!important;padding:7px 11px!important;border-radius:8px!important;cursor:pointer!important;font:inherit!important;`;
   }
 
+  chrome.storage?.onChanged?.addListener((changes,area)=>{
+    if(area==="sync" && changes.cqGlobalSettings)applyGlobalSettings(changes.cqGlobalSettings.newValue||{});
+  });
   function makeToggle(key,label) {
     const row = document.createElement("button"); row.type="button"; row.dataset.setting=key;
     Object.assign(row.style,{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",gap:"12px",border:"none",background:"transparent",color:"#f2f2f2",padding:"7px 5px",borderRadius:"7px",cursor:"pointer",font:"inherit"});
     const txt=document.createElement("span"); txt.textContent=label;
     const sw=document.createElement("span"); sw.className="cq-switch"; Object.assign(sw.style,{position:"relative",width:"38px",height:"22px",borderRadius:"999px",flex:"0 0 auto"});
     const knob=document.createElement("span"); knob.className="cq-knob"; Object.assign(knob.style,{position:"absolute",top:"3px",width:"16px",height:"16px",borderRadius:"50%",background:"#fff",transition:"left .15s ease"});
-    sw.appendChild(knob); row.append(txt,sw); row.onclick=()=>{settings[key]=!settings[key];saveSettings();}; return row;
+    sw.appendChild(knob); row.append(txt,sw); row.onclick=()=>{settings[key]=!settings[key];saveSettings();if(["notifyWhenFinished","notifyOnlyWhenInactive","playSound"].includes(key))chrome.runtime.sendMessage({type:"CQ_SET_GLOBAL_SETTINGS",settings:{[key]:settings[key]}});}; return row;
   }
   function renderSettings() {
     if (!panel) return;
@@ -1139,7 +1235,10 @@
 
   function resumeQueue(){
     if(!syncConversation() || state.activeQueueItemId || sending || isGenerating() || generationState==="working" || visibleIssue())return;
-    if(state.queueBlocked && state.queue.length &&
+    if(state.stopped || signal==="attention"){
+      if(!confirm("Check that ChatGPT has finished. Remove any already sent item before resuming."))return;
+      state.stopped=false;signal="";state.priorId=null;state.startedAt=0;generationState="idle";baseline=null;resetCandidate();
+    }else if(state.queueBlocked && state.queue.length &&
        !confirm("Resume this chat? Check the first item was not sent already. Remove it if it was.")) return;
     if(!state.queue.length)return;
     state.queueBlocked=false;state.activeQueueItemId=null;saveState();maybeRunQueue();
@@ -1457,4 +1556,5 @@
     identifyTab();
   });
 })();
+
 

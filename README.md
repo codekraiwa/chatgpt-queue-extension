@@ -10,6 +10,25 @@ Prompt & Leave, ChatGPT Queue is a lightweight Chrome extension that adds a reli
 
 It is designed for people who keep several ChatGPT conversations running at once and do not want to babysit every response.
 
+## V2.1 floating monitor
+
+The draggable panel sits on ChatGPT pages and lists ChatGPT tabs across windows in the current Chrome profile. Click a row to focus it or **≡** to see its queue. The minus button minimizes it to a counter. **Active only** filters idle and unknown rows. Use **⋯** to edit a display name or group, move a chat up or down within its pin tier, pin, hide or mark Pending. **Hidden** lets you unhide items. Pending is a local reminder and never runs or pauses prompts. Working or urgent statuses retain priority over the reminder. Chats open twice can share a label while keeping separate queues.
+
+Project grouping is automatic where the page exposes the project. Click a heading to fold it. The lock freezes organization and positioning. **Undo** restores the last organization change made in the float, including **Reset layout**. Settings offer Auto, Light, Dark or Sand, opacity, compact mode and local sound. The original side panel remains available.
+
+Working, Done, Draft, Pending, Retry, Attention, Error, Stopped and Idle are supplemented by Queued, Sending, Paused and Reload tab. A timer follows a working chat through a same-tab reload. Named phases depend on the visible UI. Retry, approval, cancellation, failure, or an interrupted send require review. Check whether the message was delivered before removing an already-sent queue item and selecting Run Next.
+
+### When can the next prompt run?
+
+A disappearing Stop button, a quiet interval, or “Worked” alone never completes a task. For a queued submission, the detector looks for a new user turn and a new assistant answer with its own response actions, no active work indicators, and eight seconds of stable output. It rechecks the page and the Send control after staging. A saved conversation with no recognized final answer waits. If the page changes or an answer has no recognizable controls, automation can remain on hold. The extension sees the page only and cannot prove server completion. Never use the queue for actions that require guaranteed delivery or ordering across devices.
+
+### Another computer
+
+1. Back up unfinished items, let active work finish and disable old copies before loading this folder. The bundled public manifest key gives unpacked builds a stable ID and may change the ID from an older install. Local preferences and history from the previous ID do not migrate automatically.
+2. On each device open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select the extracted folder containing `manifest.json`. Refresh ChatGPT tabs. Compare the extension IDs. Future updates with the same ID can use Reload after replacing the files.
+3. Use the same Chrome profile account and enable sync for extensions. Chrome sync storage carries appearance, compact mode, opacity and alert preferences where available. Change the theme to check synchronization. If unavailable, settings stay on that computer. Unpacked builds need installation and updates on each computer.
+4. Live tabs, chat identifiers and titles, organization, activity, queued prompts and attachments stay on the device. No developer server, analytics or telemetry. Avoid running queues for the same conversation on two machines. The extension has no cross-machine lock.
+
 ## V2 side panel
 
 Use Chrome 116 or later. Let existing queues finish or copy unfinished prompts before upgrading. Disable the previous copy, load the new folder, then refresh every ChatGPT tab. Never run two copies at once. Queues belong to the tab and conversation. Closing tabs can lose pending work.
@@ -29,7 +48,7 @@ If a send was interrupted or the composer contains another draft, review the cha
 
 ## Tests
 
-Run `node --test tests/queue.test.js` with Node 22+. For the Chromium fixture, install Python Playwright 1.55.0, run `python -m playwright install chromium`, then `python tests/dashboard.py`. The test loads this extension in an isolated profile and intercepts ChatGPT pages locally. It opens the panel document directly and does not exercise the browser toolbar, OS alerts or a real account.
+Run `node --test tests/*.test.js` with Node 22+. For the Chromium fixture, install Python Playwright 1.55.0, run `python -m playwright install chromium`, then `python tests/dashboard.py`. The test loads this extension in an isolated profile and intercepts ChatGPT pages locally. It opens the panel document directly and does not exercise the browser toolbar, OS alerts or a real account.
 
 ## Earlier screenshots
 
@@ -168,7 +187,7 @@ Chrome may also suspend or discard background tabs under heavy memory pressure. 
 
 ## Current version
 
-**v2.0.0**
+**v2.1.0**
 
 Current focus:
 
@@ -194,3 +213,4 @@ Bug reports and pull requests are welcome. When reporting a queue-order or compl
 This is an independent, unofficial project and is not affiliated with, endorsed by, or sponsored by OpenAI.
 
 ChatGPT is a trademark of OpenAI.
+

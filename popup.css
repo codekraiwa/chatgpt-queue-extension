@@ -205,3 +205,7 @@ dialog label:has([type=checkbox]){display:block}
 #prompt{resize:vertical}
 #enqueue,button[value=save],#new{background:#7be2b3;border:0;color:#10281e;font-weight:650}
 :is(#enqueue,button[value=save],#new):hover{background:#a4f8cf}
+
+
+.entry[data-state="draft"]{--dot:#aec6ff}
+.entry[data-state="stopped"]{--dot:#ff9999}

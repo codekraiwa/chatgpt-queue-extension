@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Prompt & Leave, ChatGPT Queue",
-  "version": "2.0.0",
-  "description": "Prompt & Leave queues ChatGPT prompts in strict FIFO order, tracks multiple tabs, and alerts you when work is done.",
+  "version": "2.1.0",
+  "description": "Floating multi-chat monitor, side panel and guarded FIFO queues for ChatGPT. Local chat data, no telemetry.",
   "permissions": [
     "storage",
     "notifications",
@@ -30,7 +30,9 @@
         "https://chatgpt.com/*"
       ],
       "js": [
-        "content.js"
+        "turn.js",
+        "content.js",
+        "monitor.js"
       ],
       "run_at": "document_idle"
     }
@@ -70,5 +72,6 @@
       },
       "description": "Next working chat"
     }
-  }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApkdHKKDYPIXYzBHH9Z0vZr78j04EsEmeYDPIbwIrVxvukaxiO6NNAKj11gm0lYK/gHdf1V7P55rWFV4JVlqnMOrzxuKXOqI1AFRJGNmoJzYv8GcU1dmuVZQNJPawZd46H1XVOuhesTk/txymcv65AvP536JshKueJFTnbLst1cB5STxKwkyekeiq6nqYef8zEAJO5PiU4fHNb53rVdSVPi+tWd0L9hwMcjv/UBjkBrPLmoaSgsFqKFavkDAtu4EWKPUk6W1E8n3lbiOr+zRFaM0+xMNFJDP5uS7dnvIp+ZL0EspxH0Wp7Xl1Fr+KJNgDatEnGZaPGZwd+2k0njF/GwIDAQAB"
 }
