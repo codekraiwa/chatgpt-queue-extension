@@ -1,6 +1,6 @@
 # Privacy Policy — Prompt & Leave, ChatGPT Queue
 
-**Last updated: October 5, 2026**
+**Last updated: December 28, 2026**
 
 Prompt & Leave, ChatGPT Queue ("Prompt & Leave") is a Chrome extension that lets users queue prompts in ChatGPT, monitor multiple ChatGPT tabs, and receive completion notifications.
 
@@ -17,6 +17,8 @@ Prompt & Leave handles only the data needed to provide its user-facing features:
 ## How data is stored
 
 Queued prompt text, queue state, and queued image data are stored locally in your browser using browser storage available to the ChatGPT page and extension. Notification and sound preferences may be stored with Chrome Sync so they can follow your Chrome profile.
+
+The side panel keeps aliases, grouping, pinned and hidden conversation identifiers and view preferences in Chrome local extension storage. Chrome session storage holds tab metadata and up to 100 recent status events, including titles and times. History does not include prompt text or attached files. The queue uses ChatGPT-origin session storage and IndexedDB. Files left by interrupted work can remain until site data is cleared.
 
 ## Data transmission
 
@@ -36,6 +38,7 @@ Prompt & Leave requests only permissions needed for its current features:
 
 - **storage** — saves extension settings, including notification and sound preferences.
 - **notifications** — shows a Chrome notification when work is complete.
+- **sidePanel** — displays the dashboard across tabs.
 - **offscreen** — plays a completion sound while ChatGPT is in the background.
 - **chatgpt.com access** — adds the queue interface, observes generation state, runs queued prompts, and identifies the relevant ChatGPT tabs.
 
@@ -62,3 +65,4 @@ If this policy changes in a way that materially affects how user data is handled
 ## Contact
 
 For privacy questions or support, open an issue in the public GitHub repository for Prompt & Leave, ChatGPT Queue.
+

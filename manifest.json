@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Prompt & Leave, ChatGPT Queue",
-  "version": "1.9.6",
-  "description": "Prompt & Leave queues ChatGPT prompts in strict FIFO order, tracks multiple tabs, and alerts you when work is done.",
+  "version": "2.3.2",
+  "description": "Monitor ChatGPT across tabs and devices. Optional Chrome Sync for status and groups. Guarded queues run locally.",
   "permissions": [
     "storage",
     "notifications",
-    "offscreen"
+    "offscreen",
+    "sidePanel",
+    "alarms",
+    "scripting"
   ],
   "host_permissions": [
     "https://chatgpt.com/*"
@@ -15,8 +18,8 @@
     "service_worker": "background.js"
   },
   "action": {
+    "default_popup": "summary.html",
     "default_title": "Prompt & Leave, ChatGPT Queue",
-    "default_popup": "popup.html",
     "default_icon": {
       "16": "icon16.png",
       "32": "icon32.png",
@@ -30,7 +33,9 @@
         "https://chatgpt.com/*"
       ],
       "js": [
-        "content.js"
+        "turn.js",
+        "content.js",
+        "monitor.js"
       ],
       "run_at": "document_idle"
     }
@@ -40,5 +45,36 @@
     "32": "icon32.png",
     "48": "icon48.png",
     "128": "icon128.png"
-  }
+  },
+  "minimum_chrome_version": "116",
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "commands": {
+    "panel": {
+      "suggested_key": {
+        "default": "Alt+Q"
+      },
+      "description": "Toggle dashboard"
+    },
+    "attention": {
+      "suggested_key": {
+        "default": "Alt+1"
+      },
+      "description": "Next chat needing input"
+    },
+    "done": {
+      "suggested_key": {
+        "default": "Alt+2"
+      },
+      "description": "Next unread result"
+    },
+    "working": {
+      "suggested_key": {
+        "default": "Alt+3"
+      },
+      "description": "Next working chat"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApkdHKKDYPIXYzBHH9Z0vZr78j04EsEmeYDPIbwIrVxvukaxiO6NNAKj11gm0lYK/gHdf1V7P55rWFV4JVlqnMOrzxuKXOqI1AFRJGNmoJzYv8GcU1dmuVZQNJPawZd46H1XVOuhesTk/txymcv65AvP536JshKueJFTnbLst1cB5STxKwkyekeiq6nqYef8zEAJO5PiU4fHNb53rVdSVPi+tWd0L9hwMcjv/UBjkBrPLmoaSgsFqKFavkDAtu4EWKPUk6W1E8n3lbiOr+zRFaM0+xMNFJDP5uS7dnvIp+ZL0EspxH0Wp7Xl1Fr+KJNgDatEnGZaPGZwd+2k0njF/GwIDAQAB"
 }

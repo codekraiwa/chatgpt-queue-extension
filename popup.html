@@ -2,33 +2,104 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Prompt & Leave, ChatGPT Queue</title>
+  <title>Prompt &amp; Leave</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header class="topbar">
+    <button id="back-btn" type="button" hidden>← Back</button>
     <img class="brand-icon" src="icon128.png" alt="">
     <div class="topbar-copy">
-      <h1 id="page-title">Prompt & Leave, ChatGPT Queue</h1>
+      <h1 id="page-title">Prompt &amp; Leave</h1>
       <div id="summary" class="summary-row"></div>
     </div>
     <div class="top-actions">
-      <button id="settings-btn" class="icon-button" title="Settings" aria-label="Settings">⚙</button>
-      <button id="refresh" class="icon-button" title="Refresh" aria-label="Refresh">↻</button>
+      <button id="overlay" class="icon-button" title="Toggle overlay" aria-label="Toggle overlay">Overlay</button>
+      <button id="settings-btn" class="icon-button" title="Settings" aria-label="Settings">Settings</button>
+
     </div>
   </header>
 
   <main id="tabs-view">
+    <nav id="pages" aria-label="Panel views">
+      <button id="queues-page" aria-pressed="true">Queue</button>
+      <button id="organize-page" aria-pressed="false">Organize chats</button>
+    </nav>
+    <button id="review-done" type="button" hidden aria-live="polite"></button>
+    <div id="workspace">
+      <form id="quick">
+        <label for="destination">Add a prompt to</label>
+        <select id="destination"></select>
+        <div id="target"></div>
+        <textarea id="prompt" placeholder="Write the next prompt…" rows="4" aria-label="Next prompt"></textarea>
+        <input type="file" multiple accept="image/*" id="photos" hidden>
+        <div class="tools">
+          <button type="button" id="attach">Attach images</button>
+          <button id="cancel" type="button">Clear</button>
+          <button id="enqueue">Add to queue</button>
+        </div>
+      </form>
+      <output id="notice" role="status"></output>
+      <div id="queue-heading"><strong>In queue</strong><span id="total"></span></div>
+      <div id="jobs"></div>
+      <div id="audio-row">
+        <label><input id="sound-enabled" type="checkbox"> Completion sound</label>
+        <button id="listen">Test sound</button>
+      </div>
+      <output id="audio-result" role="status"></output>
+    </div>
+    <div id="organize" hidden>
+    <div class="tools">
+      <input id="find" type="search" placeholder="Find a chat or space" aria-label="Search chats">
+      <button id="new" title="New chat">＋ Chat</button>
+    </div>
+    <nav id="filters"></nav>
+    <div class="tools sub">
+      <select aria-label="Group chats" id="group"><option value="project">By space</option><option value="window">By window</option><option value="none">Priority</option></select>
+      <button id="space">＋ Space</button><label><input type="checkbox" id="idle"> Hide idle</label>
+    </div>
     <div id="tabs" class="tab-list"></div>
+    <output id="org-notice" role="status"></output>
+    </div>
+    <details id="more-tools"><summary>Tab tools</summary>
+      <button id="refresh">Refresh list</button>
+    <div class="tools device-tools">
+      <button id="reconnect" title="Reconnect tabs without reloading pages">↻ Reconnect tabs</button>
+      <button id="device-link">Device sync · Off</button>
+    </div>
+    <output id="reload-result" role="status"></output>
+    <button id="stop-pass" hidden>Stop</button>
+    <details id="repair"><summary>Page recovery</summary>
+      <button id="reload-all">Reload idle tabs one by one</button>
+    </details>
+    </details>
+    <dialog id="edit"><form method="dialog">
+      <strong id="editing"></strong>
+      <label>Display name<input id="alias" maxlength="80"></label>
+      <label>Space<input id="folder" list="spaces" maxlength="50" placeholder="Automatic"></label>
+      <datalist id="spaces"></datalist>
+      <label><input type="checkbox" id="pin"> Pin in space</label>
+      <label><input type="checkbox" id="hide"> Hide from list</label>
+      <div class="tools"><button value="cancel">Cancel</button><button value="save">Save</button></div>
+    </form></dialog>
   </main>
 
   <main id="settings-view" class="settings-view hidden">
     <div class="settings-card">
+      <div class="settings-title">Device sync</div>
+      <label class="setting-row"><span><strong>Sync status &amp; groups</strong>
+        <small>Enable on each trusted Chrome profile. Shares saved chat IDs, statuses, project and group names, aliases and layout through Google Chrome Sync. Prompts, messages, attachments and queues stay local.</small></span>
+        <input type="checkbox" id="sync-on"></label>
+      <label class="setting-control">Device name<input id="device-name" maxlength="24" placeholder="Office Mac"></label>
+      <label class="setting-row"><span><strong>Include chat titles</strong><small>Off uses aliases or short chat IDs. Others signed into this Chrome profile may see the synced data.</small></span>
+        <input type="checkbox" id="sync-titles"></label>
+      <button class="wide-button" id="sync-save">Save device sync</button>
+      <p id="sync-result" class="settings-note" role="status"></p>
       <div class="settings-title">Notifications & sound</div>
       <label class="setting-row"><span><strong>Notify when finished</strong><small>Show a Chrome notification when a response completes.</small></span><input id="setting-notify" type="checkbox"></label>
       <label class="setting-row"><span><strong>Only when tab isn't active</strong><small>Suppress completion notifications while you are already viewing that tab.</small></span><input id="setting-inactive" type="checkbox"></label>
       <label class="setting-row"><span><strong>Completion sound</strong><small>Play a sound even when ChatGPT is in a background tab.</small></span><input id="setting-sound" type="checkbox"></label>
-      <div class="setting-control"><label for="setting-sound-preset">Sound</label><select id="setting-sound-preset"><option value="soft">Soft</option><option value="chime">Chime</option><option value="bell">Bell</option><option value="alert">Short Alert</option><option value="alarm">Punch</option></select></div>
+      <div class="setting-control"><label for="setting-sound-preset">Sound</label><select id="setting-sound-preset"><option value="classic">Classic (v1.5.1)</option><option value="soft">Soft</option><option value="chime">Chime</option><option value="bell">Bell</option><option value="alert">Short Alert (original)</option><option value="alarm">Punch</option></select></div>
       <div class="setting-control"><label for="setting-volume">Volume <span id="volume-value">100%</span></label><input id="setting-volume" type="range" min="10" max="400" step="10" value="100"></div>
       <div class="setting-control"><label for="setting-repeats">Repeat</label><select id="setting-repeats"><option value="1">Once</option><option value="2">Twice</option><option value="3">3 times</option><option value="4">4 times</option><option value="5">5 times</option></select></div>
       <label class="setting-row"><span><strong>Strong attention</strong><small>Request Chrome/Dock attention twice when a background response finishes.</small></span><input id="setting-attention" type="checkbox"></label>
@@ -37,7 +108,6 @@
         <button id="test-sound" class="wide-button secondary">Test sound</button>
       </div>
       <p id="settings-status" class="settings-note"></p>
-      <button id="back-btn" class="wide-button">Back to tabs</button>
     </div>
   </main>
 
