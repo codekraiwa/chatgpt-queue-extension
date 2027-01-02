@@ -228,6 +228,9 @@ with sync_playwright() as pw:
     # review, never Running. Simulate a previous tool still animating.
     work.wait_for_function("document.querySelectorAll('article').length===7")
     work.evaluate("""()=>{
+      // Work detection is per request. The previous completed turn no longer
+      // marks a plain subsequent reply as Work Mode. Identify this turn too.
+      document.querySelector('article:last-of-type').dataset.mode='work';
       const past=document.querySelectorAll('article')[1];
       const tool=document.createElement('div');tool.dataset.testid='tool-progress';
       past.append(tool);tool.textContent='Running old job';
