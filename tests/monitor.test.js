@@ -157,3 +157,36 @@ test("frozen tabs do not count as running, thaw requests a fresh reading",async(
  assert.equal(m.messages[0][1].type,"CQ_PROBE");
  await m.status(1,"done");assert.equal((await m.get()).tabs[0].status,"done");
 });
+
+
+async function finished(m,id,at,unread=true){
+ return m.msg({type:"CQ_STATUS",status:"done",route:"conversation:t"+id,token:id+"-1",title:"Private",lastFinishedAt:at,doneUnread:unread,queueCount:0},
+   {tab:m.tabs[id-1],documentId:"D"+id+"-1"});
+}
+test("toolbar counts unread separately, opens the correct window and acknowledges only its document",async()=>{
+ const m=mock();
+ await finished(m,1,100,false);await finished(m,11,150);await finished(m,3,200);
+ const result=await m.msg({type:"CQ_SUMMARY"},{url:m.chrome.runtime.getURL("summary.html")});
+ assert.equal(result.counts.done,3);assert.equal(result.unread,2);
+ assert.ok(!JSON.stringify(result).includes("Private"));
+ assert.equal(result.review.tabId,11);
+ assert.ok((await m.msg({type:"CQ_REVIEW_DONE",...result.review})).ok);
+ assert.deepEqual(m.focus,[["win",2],["tab",11]]);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.messages)),[[11,{type:"CQ_COMMAND",command:"ackDone",token:"11-1",finishedAt:150},{documentId:"D11-1"}]]);
+});
+test("a stale result cannot focus a different conversation or clear a newer completion",async()=>{
+ const m=mock(),review={type:"CQ_REVIEW_DONE",tabId:4,finishedAt:50,token:"4-1"};
+ await finished(m,4,51);
+ assert.equal((await m.msg(review)).ok,false);
+ m.tabs[3].url="https://chatgpt.com/c/elsewhere";
+ assert.equal((await m.msg({...review,finishedAt:51})).ok,false);
+ assert.deepEqual(m.focus,[]);assert.deepEqual(m.messages,[]);
+});
+test("Alt+2 skips seen results and opens an unread result even with a draft",async()=>{
+ const m=mock();await finished(m,1,10,false);
+ await m.msg({type:"CQ_STATUS",status:"draft",route:"conversation:t2",token:"t",doneUnread:true,lastFinishedAt:26},
+   {tab:m.tabs[1],documentId:"doc"});
+ m.chrome.commands.onCommand.fn("done");await new Promise(setImmediate);
+ assert.deepEqual(m.focus,[["win",1],["tab",2]]);
+ assert.equal(m.messages[0][1].command,"ackDone");
+});

@@ -2,16 +2,25 @@
 
 let audioCtx = null;
 
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type !== "CQ_OFFSCREEN_BEEP") return;
-  playBeep(msg);
+  playBeep(msg).then(()=>reply({ok:true}),error=>reply({ok:false,error:error.message}));
+  return true;
 });
 
 async function getAudioContext() {
   const AudioCtx = self.AudioContext || self.webkitAudioContext;
   if (!AudioCtx) throw new Error("Web Audio unavailable");
   if (!audioCtx || audioCtx.state === "closed") audioCtx = new AudioCtx();
-  if (audioCtx.state === "suspended") await audioCtx.resume();
+  if (audioCtx.state !== "running") {
+    let timer;
+    try {
+      await Promise.race([audioCtx.resume(),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error("Audio is suspended. Try Test sound again.")),1800);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  if(audioCtx.state!=="running")throw Error("Audio is paused. Check the sound output.");
   return audioCtx;
 }
 
@@ -30,6 +39,10 @@ function tone(ctx, destination, frequency, start, duration, volume, type = "sine
 }
 
 function pattern(preset, ctx, destination, start, volume) {
+  if (preset === "classic") {
+    tone(ctx, destination, 620, start, 0.17, volume * 0.035, "sine");
+    return 0.19;
+  }
   if (preset === "soft") {
     tone(ctx, destination, 720, start, 0.11, volume * 0.55, "sine");
     return 0.14;
@@ -62,7 +75,7 @@ function pattern(preset, ctx, destination, start, volume) {
 async function playBeep(msg = {}) {
   try {
     const ctx = await getAudioContext();
-    const preset = ["soft", "chime", "bell", "alert", "alarm"].includes(msg.preset) ? msg.preset : "alert";
+    const preset = ["classic", "soft", "chime", "bell", "alert", "alarm"].includes(msg.preset) ? msg.preset : "alert";
     const volumePct = Math.max(10, Math.min(400, Number(msg.volume ?? 100)));
     const repeats = Math.max(1, Math.min(5, Number(msg.repeats || 1)));
 
@@ -84,7 +97,11 @@ async function playBeep(msg = {}) {
     for (let i = 0; i < repeats; i++) {
       cursor += pattern(preset, ctx, master, cursor, voiceLevel) + 0.10;
     }
+    // Confirm the audio engine actually advanced past the scheduled tones.
+    await new Promise(resolve=>setTimeout(resolve,Math.ceil((cursor-ctx.currentTime)*1000)+40));
+    if(ctx.state!=="running" || ctx.currentTime<cursor-0.10)throw Error("Playback interrupted. Check audio output.");
   } catch (err) {
-    console.warn("Prompt & Leave, ChatGPT Queue: offscreen beep error", err);
+    if(audioCtx?.state!=="running")audioCtx=null;
+    throw err;
   }
 }

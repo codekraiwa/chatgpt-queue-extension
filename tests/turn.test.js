@@ -9,7 +9,7 @@ function fixture({text="All done",role="assistant",action=true,live="",history=f
  const external=el({dataset:{testid:"agent-progress"},matches:q=>outside==="running" && q.includes('data-status="running"')});
  const step=el({dataset:{testid:"tool-progress",status:"completed"},matches:()=>false,
    closest:q=>q.includes("tool-progress")?step:null});
- const user=el({dataset:{messageId:"u1",messageAuthorRole:"user"}});
+ const user=el({compareDocumentPosition:()=>4,dataset:{messageId:"u1",messageAuthorRole:"user"}});
  const answer=el({dataset:{messageId:"a",messageAuthorRole:role,...message},textContent:text,compareDocumentPosition:()=>older?2:4,contains:()=>inside});
  const actions=["copy-turn-action-button",...(feedback?["good-response-turn-action-button","bad-response-turn-action-button"]:[])].map(testid=>el({dataset:{testid}}));
  const tail=el({dataset:turn,contains:n=>n===answer || n===step,querySelectorAll:q=>q.includes("tool-progress")&&finishedStep?[step]:q.includes("copy-turn")&&action?actions:q.includes('role="status"')&&live?[el({innerText:live,closest:q=>picker&&q.includes("aria-haspopup")?{}:null})]:[]});
@@ -88,3 +88,4 @@ test("passive indicator with a toolbar has a visible answer but cannot release F
    assert.equal(fixture(args).api.read().replyVisible,false,JSON.stringify(args));
  }
 });
+

@@ -18,11 +18,17 @@ const GLOBAL_SETTINGS_DEFAULTS = {
   soundVolume: 100,
   soundRepeats: 1,
   loudSoundVersion: 2,
+  classicAlertVersion: 1,
   activeNotifyVersion: 1,
   strongAttention: true
 };
 
-async function getGlobalSettings() {
+let readingSettings;
+function getGlobalSettings(){
+  if(!readingSettings)readingSettings=readGlobalSettings().finally(()=>{readingSettings=null;});
+  return readingSettings;
+}
+async function readGlobalSettings() {
   const stored = await chrome.storage.sync.get('cqGlobalSettings');
   const current = stored.cqGlobalSettings || {};
   const merged = { ...GLOBAL_SETTINGS_DEFAULTS };
@@ -32,7 +38,10 @@ async function getGlobalSettings() {
 
   // One-time loud-sound migration for existing installs that still carry
   // the older quiet defaults. Users can change these again afterwards.
-  if (current.loudSoundVersion !== 2) {
+  if (current.loudSoundVersion !== 2 || current.classicAlertVersion !== 1) {
+    // Restore the v1.9.6 Short Alert once. Later user changes, including mute, win.
+    merged.playSound = true;
+    merged.classicAlertVersion = 1;
     merged.soundPreset = 'alert';
     merged.soundVolume = 100;
     merged.soundRepeats = 1;
@@ -158,10 +167,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       status: msg.status, paused: msg.paused, doneUnread: msg.doneUnread,
       lastFinishedAt: msg.lastFinishedAt, updatedAt: now,
       phase: msg.phase || "",
+      queueHint:["duplicate","issue","confirm","activity","reply","draft","resume","editor","send"].includes(msg.queueHint)?msg.queueHint:"",
       startedAt: msg.status === "working" ? (msg.startedAt || (same && previous.startedAt) || restored || now) : 0
     };
     tabState.set(tabId, row);
-    if (same && previous.status !== row.status && attentionStates.includes(row.status)) {
+    if (same && previous.status !== row.status && attentionStates.includes(row.status) &&
+        !(row.status==="done" && row.doneUnread===false)) {
       activity.unshift({title: row.title, status: row.status, time: now});
       activity.length = Math.min(100, activity.length);
     }
@@ -171,9 +182,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "CQ_BEEP") {
-    getGlobalSettings().then(settings => playCompletionBeep(settings));
-    sendResponse?.({ ok: true });
-    return;
+    replyToSound(sendResponse, false);
+    return true;
   }
 
   if (msg.type === "CQ_GET_GLOBAL_SETTINGS") {
@@ -206,10 +216,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "CQ_TEST_SOUND") {
-    getGlobalSettings().then(async settings => {
-      await playCompletionBeep(settings);
-      sendResponse?.({ ok: true });
-    });
+    replyToSound(sendResponse, true);
     return true;
   }
 
@@ -225,6 +232,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         sendResponse?.(result);
       });
+    return true;
+  }
+
+  if(msg.type==="CQ_RESTORE_OVERLAY" || msg.type==="CQ_OVERLAY_STATUS"){
+    const ui=["summary.html","popup.html"].some(page=>sender.url===chrome.runtime.getURL(page));
+    if(!ui && !(sender.frameId===0 && sender.tab?.url?.startsWith("https://chatgpt.com/")))return;
+    overlayRequest(msg,ui?null:sender).then(sendResponse,()=>sendResponse({ok:false,error:"Could not open overlay. Try again."}));
+    return true;
+  }
+  if(msg.type==="CQ_SUMMARY"){
+    if(sender.url!==chrome.runtime.getURL("summary.html"))return;
+    snapshot().then(({tabs})=>{
+      const counts={working:0,waiting:0,done:0,check:0};
+      for(const t of tabs){
+        if(t.status==="done")counts.done++;
+        else if(["working","sending"].includes(t.status))counts.working++;
+        else if(["verifying","queued"].includes(t.status))counts.waiting++;
+        else if(!["idle","answered"].includes(t.status))counts.check++;
+      }
+      const unread=tabs.filter(isUnread).sort(byFinish);
+      const next=unread[0];
+      sendResponse({ok:true,counts,total:tabs.length,unread:unread.length,
+        review:next && {tabId:next.tabId,token:next.token,finishedAt:next.lastFinishedAt}});
+    },()=>sendResponse({ok:false}));
     return true;
   }
 
@@ -267,6 +298,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if(msg.type==="CQ_REVIEW_DONE"){
+    reviewDone(msg).then(sendResponse,()=>sendResponse({ok:false}));
+    return true;
+  }
   if (msg.type === "CQ_FOCUS_TAB" && msg.tabId != null) {
     chrome.tabs.get(msg.tabId, tab => {
       if (chrome.runtime.lastError || !tab) {
@@ -301,7 +336,20 @@ async function getVisibleNotificationIds() {
   });
 }
 
-async function clearNotificationsForTab(tabId, acknowledge = true) {
+// Review never submits, unlocks or reorders a queue. Validate the specific
+// completion before focus and again in its content script after activation.
+function isUnread(t){return !t.remote && !!t.token && t.doneUnread===true && t.lastFinishedAt>0;}
+function byFinish(a,b){return a.lastFinishedAt-b.lastFinishedAt || a.tabId-b.tabId;}
+async function reviewDone({tabId,token,finishedAt}){
+  const {tabs}=await snapshot();
+  const t=tabs.find(row=>row.tabId===tabId);
+  if(!t || !isUnread(t) || t.token!==token || t.lastFinishedAt!==finishedAt)return {ok:false};
+  await chrome.windows.update(t.windowId,{focused:true});
+  await chrome.tabs.update(tabId,{active:true});
+  return await chrome.tabs.sendMessage(tabId,{type:"CQ_COMMAND",command:"ackDone",token,finishedAt},
+    {documentId:t.documentId}) || {ok:false};
+}
+async function clearNotificationsForTab(tabId) {
   if (tabId == null) return;
 
   // The MV3 service worker can be suspended, which clears in-memory Maps.
@@ -319,11 +367,6 @@ async function clearNotificationsForTab(tabId, acknowledge = true) {
     await chrome.notifications.clear(notificationId);
   }));
 
-  if (acknowledge) {
-    try {
-      await chrome.tabs.sendMessage(tabId, { type: "CQ_COMMAND", command: "ackDone" });
-    } catch {}
-  }
 }
 
 chrome.notifications.onClicked.addListener(id => {
@@ -339,7 +382,7 @@ chrome.notifications.onClicked.addListener(id => {
 
     chrome.windows.update(tab.windowId, { focused: true }, () => {
       chrome.tabs.update(tabId, { active: true }, () => {
-        clearNotificationsForTab(tabId, true);
+        clearNotificationsForTab(tabId);
       });
     });
   });
@@ -351,7 +394,7 @@ chrome.notifications.onClosed.addListener(id => {
 
 chrome.tabs.onActivated.addListener(activeInfo => {
   invalidate();
-  clearNotificationsForTab(activeInfo.tabId, true);
+  clearNotificationsForTab(activeInfo.tabId);
   ready.then(async()=>{
     const id=activeInfo.tabId;
     if(tabState.has(id) || maintenance?.running)return;
@@ -365,23 +408,27 @@ chrome.windows.onFocusChanged.addListener(windowId => {
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   chrome.tabs.query({ active: true, windowId }, tabs => {
     const tab = tabs[0];
-    if (tab?.id != null) clearNotificationsForTab(tab.id, true);
+    if (tab?.id != null) clearNotificationsForTab(tab.id);
   });
 });
 
 chrome.tabs.onRemoved.addListener(tabId => {
   reloadTimers.delete(tabId);
-  clearNotificationsForTab(tabId, false);
+  clearNotificationsForTab(tabId);
   forget(tabId);
 });
 
 async function updateBadge() {
   let total = 0;
   for (const s of tabState.values()) total += Number(s.queueCount || 0);
-  const urgent = [...tabState.values()].filter(r => attentionStates.includes(r.status)).length;
-  const running = [...tabState.values()].filter(r => r.status === "working").length;
-  await chrome.action.setBadgeText({text: urgent ? "!"+urgent : String(running || total || "")});
-  await chrome.action.setBadgeBackgroundColor({ color: urgent ? "#cc6134" : "#10a37f" });
+  const rows=[...tabState.values()];
+  const unread=rows.filter(isUnread).length;
+  const urgent=rows.filter(r=>r.paused || (r.status!=="done" && attentionStates.includes(r.status))).length;
+  const running=rows.filter(r=>r.status==="working").length;
+  const text=urgent ? "!"+urgent : unread ? "✓"+unread : String(running || total || "");
+  const title="Prompt & Leave"+(unread?" · "+unread+" done to review":"")+(urgent?" · "+urgent+" need attention":"");
+  await Promise.all([chrome.action.setBadgeText({text}),chrome.action.setTitle({title}),
+    chrome.action.setBadgeBackgroundColor({color:urgent?"#b54c20":unread?"#087653":"#10a37f"})]);
 }
 
 
@@ -405,25 +452,37 @@ async function ensureOffscreenAudioDocument() {
   } catch (err) {
     // createDocument throws if another worker created it in the meantime.
     if (!String(err?.message || err).toLowerCase().includes("single offscreen")) {
-      console.warn("Prompt & Leave, ChatGPT Queue: offscreen audio setup failed", err);
+      throw err;
     }
   }
 }
 
+let openingAudio;
 async function playCompletionBeep(settings = {}) {
-  try {
-    await ensureOffscreenAudioDocument();
-    await chrome.runtime.sendMessage({
-      type: "CQ_OFFSCREEN_BEEP",
-      preset: settings.soundPreset || 'alert',
-      volume: Number(settings.soundVolume ?? 100),
-      repeats: Math.max(1, Math.min(5, Number(settings.soundRepeats || 2)))
-    });
-  } catch (err) {
-    console.warn("Prompt & Leave, ChatGPT Queue: completion beep failed", err);
+  const request={type:"CQ_OFFSCREEN_BEEP",preset:settings.soundPreset || "alert",
+    volume: Number(settings.soundVolume ?? 100),
+    repeats: Math.max(1, Math.min(5, Number(settings.soundRepeats || 1)))};
+  for(let i=0;i<2;i++){
+    try {
+      if(!openingAudio)openingAudio=ensureOffscreenAudioDocument().finally(()=>{openingAudio=null;});
+      await openingAudio;
+      const result=await chrome.runtime.sendMessage(request);
+      return result?.ok ? {ok:true} : {ok:false,error:result?.error||"No audio confirmation"};
+    }catch(err){
+      // Retry only if no listener received the event, never replay an unacknowledged tone.
+      if(!i && /receiving end does not exist|could not establish connection/i.test(String(err))){
+        await new Promise(r=>setTimeout(r,120));continue;
+      }
+      return {ok:false,error:"Audio unavailable. Reload the extension and try again."};
+    }
   }
 }
-
+function replyToSound(reply,test){
+  getGlobalSettings().then(settings=>{
+    if(!test && !settings.playSound)return {ok:true,muted:true};
+    return playCompletionBeep(settings);
+  }).then(reply,()=>reply({ok:false,error:"Could not read sound preferences"}));
+}
 
 const attentionStates = ["error","retry","attention","done","paused","stopped"];
 let activity = [];
@@ -511,6 +570,33 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function eligible(t){
   return t?.url?.startsWith("https://chatgpt.com/") && !t.incognito &&
     !t.pendingUrl && !t.frozen && !t.discarded && t.status==="complete";
+}
+async function overlayRequest(msg,source){
+  const show=msg.type==="CQ_RESTORE_OVERLAY";
+  // Never trust an id from a page. A toolbar/side panel targets its own window.
+  const scope=Number.isInteger(msg.windowId)?{windowId:msg.windowId}:{lastFocusedWindow:true};
+  const tab=source?await chrome.tabs.get(source.tab.id):
+    (await chrome.tabs.query({active:true,...scope,url:"https://chatgpt.com/*"}))[0];
+  if(!tab?.active || !tab.url?.startsWith("https://chatgpt.com/"))
+    return {ok:false,error:"Open a ChatGPT tab first."};
+  if(tab.incognito || tab.discarded || tab.frozen || tab.pendingUrl)
+    return {ok:false,error:"Open a loaded ChatGPT tab first."};
+  const options=source?.documentId?{documentId:source.documentId}:{frameId:0};
+  const ask=async target=>{
+    const ack=await chrome.tabs.sendMessage(tab.id,{type:show?"CQ_SHOW_OVERLAY":"CQ_OVERLAY_STATUS"},target).catch(()=>null);
+    return ack?.ok===true && ack.visible===true;
+  };
+  let visible=await ask(options);
+  if(show && !visible){
+    if(tab.status!=="complete")return {ok:false,error:"Wait for ChatGPT to finish loading and try again."};
+    // CQ_PING only checks the queue. Repair the monitor alone, once, in this document.
+    const target=options.documentId?{tabId:tab.id,documentIds:[options.documentId]}:{tabId:tab.id,frameIds:[0]};
+    const [result]=await chrome.scripting.executeScript({target,files:["monitor.js"]});
+    visible=await ask(result?.documentId?{documentId:result.documentId}:options);
+  }
+  if(!visible)return {ok:false,visible:false,error:"Overlay unavailable. Return to the chat and try again."};
+  if(show)await chrome.storage.local.set({cqOverlayClosed:false,cqMini:false});
+  return {ok:true,visible:true};
 }
 function progress(job){
   if(!job.quiet)chrome.runtime.sendMessage({type:"CQ_PROGRESS",job}).catch(()=>{});
@@ -612,7 +698,7 @@ async function enqueue(msg) {
       tab.url!==r.url || tab.pendingUrl) return {ok:false,error:"Chat changed. Select it again."};
   return chrome.tabs.sendMessage(r.tabId,{...msg,type:"CQ_ACCEPT"},{documentId:r.documentId});
 }
-chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:true});
+chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:false});
 const openPanels=new Set();
 chrome.sidePanel.onOpened?.addListener(({windowId})=>openPanels.add(windowId));
 chrome.sidePanel.onClosed?.addListener(({windowId})=>openPanels.delete(windowId));
@@ -625,7 +711,12 @@ chrome.commands.onCommand.addListener((name,tab)=>{
     return chrome.sidePanel.open(options);
   }
   snapshot().then(async ({tabs})=>{
-    const matches=tabs.filter(t=>name==="attention" ? ["error","retry","attention","paused","stopped"].includes(t.status) : t.status===name);
+    if(name==="done"){
+      const t=tabs.filter(isUnread).sort(byFinish)[0];
+      if(t)await reviewDone({tabId:t.tabId,token:t.token,finishedAt:t.lastFinishedAt});
+      return;
+    }
+    const matches=tabs.filter(t=>name==="attention" ? t.paused || ["error","retry","attention","paused","stopped"].includes(t.status) : t.status===name);
     if(!matches.length)return;
     const target=matches[(matches.findIndex(t=>t.active)+1)%matches.length];
     await chrome.windows.update(target.windowId,{focused:true});
@@ -633,3 +724,54 @@ chrome.commands.onCommand.addListener((name,tab)=>{
   }).catch(()=>{});
 });
 
+
+// Unpacked Mac builds only. Read one local file, never check a remote server.
+// The helper commits manifest.json last, after installing the whole package.
+const localAlarm="cq-local-install";
+let checkingLocal=false;
+function newerLocal(incoming,current){
+  if(!/^\d+\.\d+\.\d+$/.test(incoming||""))return false;
+  const a=incoming.split(".").map(Number),b=current.split(".").map(Number);
+  const index=a.findIndex((n,i)=>n!==b[i]);
+  return index!==-1 && a[index]>b[index];
+}
+async function panelsSafe(){
+  const panels=await chrome.runtime.getContexts({documentUrls:[chrome.runtime.getURL("popup.html")]});
+  if(!panels.length)return true;
+  if(panels.length>1)return false;
+  return (await chrome.runtime.sendMessage({type:"CQ_PANEL_READY"}))?.ok===true;
+}
+async function checkLocalInstall(){
+  const loaded=chrome.runtime.getManifest();
+  if(checkingLocal || !loaded.key || maintenance?.running)return;
+  checkingLocal=true;
+  try{
+    const file=await fetch(chrome.runtime.getURL("manifest.json"),{cache:"no-store"});
+    if(!file.ok)return;
+    const disk=await file.json();
+    if(disk.key!==loaded.key || disk.name!==loaded.name || !newerLocal(disk.version,loaded.version))return;
+    if((await chrome.management.getSelf()).installType!=="development")return;
+    await ready;
+    if([...tabState.values()].some(t=>t.queueCount || ["sending","working","verifying"].includes(t.status)))return;
+    if(!await panelsSafe())return;
+    // Check unsaved queue editors only when an update is actually pending.
+    const tabs=await chrome.tabs.query({url:"https://chatgpt.com/*"});
+    for(const t of tabs){
+      if(t.discarded || t.frozen || t.incognito)continue;
+      if(!eligible(t))return;
+      const reply=await chrome.tabs.sendMessage(t.id,{type:"CQ_UPDATE_READY"},{frameId:0}).catch(()=>null);
+      if(!reply?.ok)return;
+    }
+    if(maintenance?.running || [...tabState.values()].some(t=>t.queueCount || ["sending","working","verifying"].includes(t.status)))return;
+    if(!await panelsSafe())return;
+    chrome.runtime.reload();
+  }catch{/* Keep the running build if a local file or document is unavailable. */}
+  finally{checkingLocal=false;}
+}
+if(chrome.runtime.getManifest().key && chrome.management?.getSelf){
+  chrome.alarms.onAlarm.addListener(a=>{if(a.name===localAlarm)checkLocalInstall();});
+  chrome.management.getSelf().then(async self=>{
+    if(self.installType==="development" && !await chrome.alarms.get(localAlarm))
+      await chrome.alarms.create(localAlarm,{periodInMinutes:1});
+  }).catch(()=>{});
+}

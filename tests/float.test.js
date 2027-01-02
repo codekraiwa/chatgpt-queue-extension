@@ -2,11 +2,11 @@ const {test}=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),vm=require("node:vm");
 const source=fs.readFileSync(__dirname+"/../monitor.js","utf8");
 const flush=()=>new Promise(setImmediate);
-async function view(){
+async function view(overrides={}){
  let root,listener;
  const writes=[],local={},requests=[];
  class El{
-   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.style={};this.attrs={};}
+   constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.style={setProperty(k,v){this[k]=v;}};this.attrs={};}
    setAttribute(k,v){this.attrs[k]=v;}
    attachShadow(){return root=new El("shadow");}
    append(...items){this.children.push(...items);}
@@ -18,11 +18,12 @@ async function view(){
  }
  const tabs=["working","idle","done"].map((status,i)=>({tabId:i+1,title:"Title"+i,token:"t"+i,route:"conversation:"+i,
    status,project:"Project",startedAt:i===0?Date.now()-4000:0}));
- const chrome={runtime:{id:"test",connect:()=>({onMessage:{addListener(){}},onDisconnect:{addListener(){}}}),
+ for(const [i,patch] of Object.entries(overrides))Object.assign(tabs[i],patch);
+ const chrome={runtime:{id:"test",onMessage:{addListener(){}},connect:()=>({onMessage:{addListener(){}},onDisconnect:{addListener(){}}}),
    sendMessage:async m=>{requests.push(m);return {ok:true,tabs};}},
    storage:{local:{get:async()=>local,set:async patch=>Object.assign(local,patch)},
      sync:{get:async()=>({}),set:async patch=>writes.push(patch)},onChanged:{addListener:f=>listener=f}}};
- const env={chrome,document:{documentElement:new El("html"),createElement:tag=>new El(tag),addEventListener(){}},
+ const env={chrome,document:{getElementById:()=>null,documentElement:new El("html"),createElement:tag=>new El(tag),createElementNS:(ns,tag)=>Object.assign(new El(tag),{namespaceURI:ns}),addEventListener(){}},
    window:{addEventListener(){}},matchMedia:()=>({addEventListener(){}}),Option:El,
    innerWidth:1200,innerHeight:740,setInterval(){},clearTimeout(){},confirm:()=>true,console};
  vm.runInNewContext(source,env);await flush();
@@ -40,7 +41,7 @@ test("float groups, moves, folds, flags pending, hides, restores, locks and undo
  await click("Hidden chats");assert.ok(find("Organize · Title1"));await click("Hidden chats");
  await click("Undo last layout change");assert.ok(find("Organize · Title1"));
  await click("Project");assert.ok(!find("Organize · Title1"));await click("Project");
- await click("Lock layout");assert.ok(!find("Organize · Title1"));await click("Unlock layout");
+ await click("Appearance and sound");await click("Lock layout");assert.ok(!find("Organize · Title1"));await click("Appearance and sound");await click("Unlock layout");
  await click("Organize · Title0");await click("Pin");assert.equal(local.dashboard["conversation:0"].pin,true);
  assert.ok(requests.every(m=>m.type==="CQ_GET_TABS"));assert.equal(writes.length,0);
 });
@@ -69,4 +70,24 @@ test("two simulated profiles exchange appearance settings without copying chat s
  const panel=b.root.querySelectorAll("section")[0];
  assert.equal(panel.className,"Sand");assert.equal(panel.style.opacity,"0.75");
  assert.ok(b.find("Organize · Title0"));assert.equal(b.local.dashboard,undefined);
+});
+
+test("expanded and minimized review banners point at the oldest local unread result",async()=>{
+ const {find,click,requests,root}=await view({
+   0:{status:"done",doneUnread:true,lastFinishedAt:400},
+   1:{status:"done",doneUnread:true,lastFinishedAt:300},
+   2:{status:"done",doneUnread:true,lastFinishedAt:100,remote:true}
+ });
+ const label="Review Title1 · 2 new results";
+ assert.ok(find(label));
+ assert.equal(root.all().filter(el=>el.textContent==="✓ New").length,2);
+ await click("Minimize");await click(label);
+ assert.deepEqual({...requests.at(-1)},{type:"CQ_REVIEW_DONE",tabId:2,token:"t1",finishedAt:300});
+});
+test("seen, hidden and remote results never create a floating reminder",async()=>{
+ const {click,root}=await view({0:{status:"done",doneUnread:true,lastFinishedAt:40},
+  1:{status:"done",doneUnread:true,lastFinishedAt:30,remote:true},2:{doneUnread:false,lastFinishedAt:20}});
+ assert.ok(root.all().some(el=>el.className==="fresh"));
+ await click("Organize · Title0");await click("Hide");
+ assert.ok(!root.all().some(el=>el.className==="fresh"));
 });

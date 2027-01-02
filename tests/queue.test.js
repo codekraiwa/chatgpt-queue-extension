@@ -4,14 +4,14 @@ const assert=require("node:assert/strict");
 const vm=require("node:vm");
 const fs=require("node:fs");
 const source=fs.readFileSync(__dirname+"/../content.js","utf8");
-function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
+function tab(id=1,path="/c/a",store=new Map(),initialBusy=false,initialTurn=null){
   const sent=[], timers=[], images=new Map(), location={pathname:path};
   let now=100000, busy=initialBusy, issue="", count=0;
   const editor={value:"",isConnected:true,closest:()=>null};
   const send={isConnected:true,getClientRects:()=>[1],click(){
     sent.push([location.pathname,editor.value,count]);editor.value="";count=0;editor.afterClick?.();
   }};
-  let turn={final:true,id:"0",userId:"u0",signature:"0"};
+  let turn=initialTurn||{final:true,id:"0",userId:"u0",signature:"0"};
   const env={
     CQTurn:{read:()=>({...turn,busy}),isSend:()=>true},
     crypto,location,console,Date:{now:()=>now},document:{title:"Chat",readyState:"complete",querySelectorAll:()=>[],addEventListener(){}},
@@ -19,7 +19,7 @@ function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
     history:{},window:{addEventListener(){}},localStorage:{getItem:()=>null,setItem(){}},
     sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k),
       key:i=>[...store.keys()][i],get length(){return store.size;}},
-    setInterval(){},setTimeout(fn,ms){timers.push([fn,ms]);},queueMicrotask,confirm:()=>true,
+    setInterval(){},clearTimeout(timer){const i=timers.indexOf(timer);if(i>=0)timers.splice(i,1);},setTimeout(fn,ms){const timer=[fn,ms];timers.push(timer);return timer;},queueMicrotask,confirm:()=>true,
     editor,send,images,owner:id,getBusy:()=>busy,getIssue:()=>issue,getCount:()=>count,attach:n=>count=n
   };
   vm.runInNewContext(source.slice(0,source.lastIndexOf('  openDB().then('))+`
@@ -30,9 +30,9 @@ function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
 
     dbGet=async id=>images.get(id);dbDelete=async id=>images.delete(id);
     uploadImages=async records=>{attach(records.length);await sleep(1000)};
-    ownerTabId=owner;queueReady=true;state=loadState();ensureSafeRestoredState();
+    ownerTabId=owner;queueReady=true;state=loadState();ensureSafeRestoredState();baseline=restoreBaseline();
     generationState=state.startedAt?"working":"idle";
-    globalThis.api={activeLabel:()=>activeLabel(),prefix:desiredTabPrefix,icon:faviconState,verifyAnswer,manualStart,interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
+    globalThis.api={acknowledgeReply,activeLabel:()=>activeLabel(),prefix:desiredTabPrefix,icon:faviconState,verifyAnswer,manualStart,interrupt,syncConversation,maybeRunQueue,updateGenerationState,acceptQuick,
       clearQueue,removeQueueItem,moveQueueItem,resumeQueue,newChatQueue,currentStatus,
       get state(){return state},get token(){return routeToken},get route(){return conversationKey},
       add(text,images=[]){state.queue.push({id:crypto.randomUUID(),text,images});saveState();}};
@@ -52,7 +52,7 @@ function tab(id=1,path="/c/a",store=new Map(),initialBusy=false){
     assert.equal(api.currentStatus(),"verifying");advance(1);api.updateGenerationState();
     await new Promise(setImmediate);advance(4000);
   }
-  return {api,editor,busy:v=>busy=v,turn:v=>turn=v,sent,store,images,wait,advance,finish,issue:v=>issue=v,
+  return {api,editor,get reply(){return turn;},busy:v=>busy=v,turn:v=>turn=v,sent,store,images,wait,advance,finish,issue:v=>issue=v,
     nav:p=>{location.pathname=p;api.syncConversation();},
     message:text=>({id:crypto.randomUUID(),tabId:id,route:api.route,token:api.token,text}),
     async run(){const p=api.maybeRunQueue();await wait(500);await p;}};
@@ -89,7 +89,7 @@ test("new chat followed by unrelated route within five seconds",async()=>{
 test("cloned session isolated, restored in-flight paused, old panel rejected",async()=>{
   const t=tab();t.api.add("x");await t.run();
   assert.equal(tab(2,"/c/a",new Map(t.store)).api.state.queue.length,0);
-  const reload=tab(1,"/c/a",t.store);assert.equal(reload.api.currentStatus(),"paused");
+  const reload=tab(1,"/c/a",t.store);assert.equal(reload.api.currentStatus(),"paused");assert.equal(reload.api.state.queueBlocked,true);assert.equal(reload.api.state.doneUnread,false);
   await assert.rejects(reload.api.acceptQuick(t.message("stale")));
   await reload.api.maybeRunQueue();assert.deepEqual(reload.sent,[]);
 });
@@ -264,13 +264,13 @@ test("the FIFO lock stays while the status and row change from Running to review
  const id=q.state.activeQueueItemId;
  await observe(t,progress,2000);
  assert.equal(q.currentStatus(),"verifying");
- assert.equal(q.activeLabel(),"Checking");
+ assert.equal(q.activeLabel(),"Waiting");
  await observe(t,progress,10000);
  assert.equal(q.currentStatus(),"attention");
- assert.equal(q.activeLabel(),"Check answer");assert.equal(q.state.activeQueueItemId,id);
+ assert.equal(q.activeLabel(),"Check");assert.equal(q.state.activeQueueItemId,id);
  assert.ok(!q.prefix().includes("🔄"));assert.notEqual(q.icon(),"working");
  t.busy(true);q.updateGenerationState();
- assert.equal(q.activeLabel(),"Running");assert.equal(q.currentStatus(),"working");
+ assert.equal(q.activeLabel(),"Working");assert.equal(q.currentStatus(),"working");
  t.busy(false);await confirmAuto(t);
 });
 test("visible response and stale progress do not count as running or start a queue",async()=>{
@@ -279,7 +279,7 @@ test("visible response and stale progress do not count as running or start a que
  assert.equal(q.currentStatus(),"answered");assert.equal(q.prefix(),"");
  assert.equal(q.state.startedAt||0,0);
  q.add("hold");q.updateGenerationState();t.advance(120000);q.updateGenerationState();
- assert.equal(q.currentStatus(),"attention");assert.equal(q.activeLabel(),"Check activity");
+ assert.equal(q.currentStatus(),"attention");assert.equal(q.activeLabel(),"Check");
  q.resumeQueue();await q.maybeRunQueue();assert.deepEqual(t.sent,[]);assert.equal(t.editor.value,"");
  t.turn({...progress,replyVisible:false});q.updateGenerationState();assert.equal(q.currentStatus(),"working");
 });
@@ -290,7 +290,7 @@ test("passive indicators preserve the running FIFO item and cannot authorize a s
  assert.equal(q.state.activeQueueItemId,id);assert.equal(q.currentStatus(),"attention");
  q.verifyAnswer({isTrusted:true});assert.equal(q.state.queue.length,2);
  t.busy(false);await observe(t,{...progress,replyVisible:true},16000);
- assert.equal(q.currentStatus(),"attention");assert.equal(q.activeLabel(),"Check answer");
+ assert.equal(q.currentStatus(),"attention");assert.equal(q.activeLabel(),"Check");
  await confirmAuto(t);
 });
 test("Answered does not create Done or send an alert until a real finish",async()=>{
@@ -301,4 +301,39 @@ test("Answered does not create Done or send an alert until a real finish",async(
  assert.equal(q.prefix(),"");assert.notEqual(q.icon(),"working");
  await observe(t,{...completed,replyVisible:true},8000);
  assert.equal(q.currentStatus(),"done");assert.equal(q.state.doneUnread,true);
+});
+
+
+test("new result persists until its exact conversation and completion are reviewed",async()=>{
+  const t=tab(),q=t.api;
+  await t.finish();
+  const first=q.state.lastFinishedAt,token=q.token;
+  assert.ok(first && q.state.doneUnread);
+  const restored=tab(1,"/c/a",new Map(t.store),false,t.reply);
+  assert.ok(restored.api.state.doneUnread);
+  assert.equal(restored.api.acknowledgeReply(token,first),false);
+  await t.finish();
+  assert.notEqual(q.state.lastFinishedAt,first);
+  assert.equal(q.acknowledgeReply(token,first),false);
+  assert.ok(q.state.doneUnread);
+  assert.equal(q.acknowledgeReply(token,q.state.lastFinishedAt),true);
+  assert.equal(q.state.doneUnread,false);
+  assert.equal(q.currentStatus(),"done");
+  assert.deepEqual(t.sent,[]);
+});
+test("a batch raises one unread indicator only when the last prompt finishes",async()=>{
+  const t=tab(),q=t.api;
+  q.add("first");q.add("second");
+  await t.run();await t.finish();
+  assert.equal(q.state.doneUnread,false);
+  await t.run();await t.finish();
+  assert.equal(q.state.doneUnread,true);
+  assert.deepEqual(t.sent.map(s=>s[1]),["first","second"]);
+  const token=q.token,at=q.state.lastFinishedAt;
+  t.nav("/c/b");
+  assert.equal(q.state.doneUnread,false);
+  assert.equal(q.acknowledgeReply(token,at),false);
+  t.nav("/c/a");
+  assert.equal(q.state.doneUnread,true);
+  assert.equal(q.acknowledgeReply(token,at),false);
 });

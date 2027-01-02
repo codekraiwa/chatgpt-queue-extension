@@ -56,7 +56,7 @@ with sync_playwright() as pw:
     ctx.route('**/*',lambda r: r.fulfill(content_type='text/html',body=fixture.replace('CHAT',r.request.url.split('/')[-1] or 'New')) if r.request.url.startswith('https://chatgpt.com/') else (r.continue_() if r.request.url.startswith('chrome-extension:') else r.abort()))
     ctx.set_default_timeout(7000)
     sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-    sw.evaluate('chrome.storage.sync.set({cqGlobalSettings:{notifyWhenFinished:false,playSound:false,loudSoundVersion:2}})')
+    sw.evaluate('chrome.storage.sync.set({cqGlobalSettings:{notifyWhenFinished:false,playSound:false,loudSoundVersion:2,classicAlertVersion:1}})')
     def chat(path):
         p=ctx.new_page()
         p.goto('https://chatgpt.com'+path)
@@ -70,16 +70,21 @@ with sync_playwright() as pw:
     expect(a.locator("#cq-multichat")).to_be_attached()
     print(panel.locator('body').inner_text())
     def draft(title,msg):
+        panel.click("#organize-page")
         panel.locator('button[title^="Quick queue"]').filter(visible=True).first.wait_for()
         panel.locator('button[title^="Quick queue"][title*="'+title+'"]').click()
         panel.fill('#prompt',msg)
     def submit(ok=True):
+        if not ok:
+            expect(panel.locator('#enqueue')).to_be_disabled()
+            expect(panel.locator('#target')).to_contain_text('changed')
+            panel.click('#cancel')
+            return
         panel.click('#enqueue')
         expect(panel.locator('#enqueue')).to_be_enabled()
         expect(panel.locator('#notice')).not_to_be_empty()
         print(panel.inner_text('#notice'))
-        assert panel.locator('#quick').is_visible()!=ok
-        if not ok: panel.click('#cancel')
+        expect(panel.locator('#prompt')).to_have_value('')
     def sent(p): return p.evaluate('sent')
     draft('Alpha','one')
     b.bring_to_front()
@@ -100,6 +105,24 @@ with sync_playwright() as pw:
         page.wait_for_function("""Object.entries(sessionStorage).some(([k,v])=>
             k.startsWith('cq_extension_state_v2_tab_') && JSON.parse(v).queue.length===0)""",
             timeout=18000,polling=100)
+    # Tools and focus changes must not consume either result.
+    review=panel.locator('#review-done')
+    expect(review).to_contain_text('2 done',timeout=12000)
+    for p in (a,b):
+        p.bring_to_front()
+        expect(p.locator("#cq-extension-header")).to_contain_text("✓ Done")
+    panel.bring_to_front()
+    expect(review).to_contain_text('2 done')
+    review.click()
+    expect(review).to_contain_text('1 done')
+    panel.bring_to_front()
+    review.click()
+    expect(review).to_be_hidden()
+    for p in (a,b):
+        expect(p.locator('#cq-extension-header')).to_have_text('Queue')
+    assert len(sent(a))==2 and len(sent(b))==1
+    panel.bring_to_front()
+    panel.click('#organize-page')
     expect(panel.locator('.entry[data-state=working]')).to_have_count(0,timeout=11000)
     draft('Beta','stale')
     b.reload()
@@ -116,6 +139,7 @@ with sync_playwright() as pw:
     b.wait_for_timeout(1500)
     assert not sent(b)
     print('PASS stale reload and route switch before click')
+    panel.click("#organize-page")
     panel.fill("#find","Alpha")
     expect(panel.locator(".entry")).to_have_count(1)
     panel.locator('[title^=Edit]').first.click()
@@ -152,7 +176,7 @@ with sync_playwright() as pw:
     new.wait_for_timeout(1500)
     new.on('dialog',lambda d:d.accept())
     new.click('#cq-recover')
-    expect(new.locator('#cq-status')).to_contain_text('paused')
+    expect(new.locator('#cq-status')).to_contain_text('Resume')
     expect(new.locator('#cq-list')).to_contain_text('review me')
     new.click('#cq-run')
     new.wait_for_function("sent.length===2",timeout=22000,polling=50)
@@ -182,7 +206,7 @@ with sync_playwright() as pw:
     work.wait_for_function('performance.now()-gapStart>12500',timeout=16000)
     assert len(sent(work))==1 and work.evaluate("editor.value")=='' , sent(work)
     expect(work.locator('#cq-verify')).to_be_visible()
-    work.click('#cq-run')
+    expect(work.locator('#cq-run')).to_be_hidden()
     work.evaluate("""()=>{
       const stop=document.createElement('button');stop.dataset.testid='stop-button';
       stop.textContent='Stop';f.append(stop);
@@ -210,8 +234,8 @@ with sync_playwright() as pw:
       const playback=document.createElement('button');playback.dataset.testid='stop-reading-button';
       playback.textContent='Stop reading aloud';document.body.append(playback);
     }""")
-    expect(work.locator('#cq-list')).to_contain_text('Check answer',timeout=16000)
-    assert 'Running' not in work.inner_text('#cq-list')
+    expect(work.locator('#cq-list')).to_contain_text('Check ·',timeout=16000)
+    assert 'Working ·' not in work.inner_text('#cq-list')
     assert not work.title().startswith('🔄') and len(sent(work))==2
     expect(work.locator('#cq-verify')).to_be_visible()
     work.evaluate("""()=>{
@@ -249,7 +273,7 @@ with sync_playwright() as pw:
     expect(panel.locator('.entry[data-state="answered"]').filter(has_text="ReportFixture")).to_have_count(1)
     report.fill('#cq-input','HOLD')
     report.click('#cq-add')
-    expect(report.locator('#cq-status')).to_contain_text('queue held')
+    expect(report.locator('#cq-status')).to_contain_text('Waiting for ChatGPT')
     report.click('#cq-run')
     report.wait_for_timeout(9000)
     assert not sent(report) and report.evaluate('editor.value')==''
@@ -263,12 +287,13 @@ with sync_playwright() as pw:
     print('PASS completed-looking report, residual progress, compact actions, picker, held FIFO and real Stop')
     # Exercise the new controls using only the intercepted pages.
     panel.bring_to_front()
+    panel.click("#more-tools > summary")
     panel.click("#device-link")
     panel.check("#sync-on")
     panel.fill("#device-name","Test desk")
     panel.click("#sync-save")
     expect(panel.locator("#sync-result")).to_contain_text("Saved")
-    panel.click("#sync-back")
+    panel.click("#back-btn")
     sw.evaluate("""async()=>{
       const data=await chrome.storage.sync.get(null);
       const key=Object.keys(data).find(k=>k.startsWith('cqLive2.'));
@@ -337,4 +362,5 @@ with sync_playwright() as pw:
     assert protected.evaluate("window.probe && editor.value==='DRAFT-KEEP'")
     print("PASS opt-in sync, hidden titles, remote group, no remote queue, refresh, draft preserved",panel.inner_text('#reload-result'))
     ctx.close()
+
 

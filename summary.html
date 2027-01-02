@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Prompt &amp; Leave</title>
+  <style>
+    :root{color-scheme:light dark;--fg:#18201e;--bg:#fff;--muted:#59645f;--line:#e4e9e7;--green:#057450;--blue:#255fc5;--amber:#975200;--button:#126c51;--soft:#f2f5f4}
+    @media(prefers-color-scheme:dark){
+      :root{--fg:#f1f5f4;--bg:#1b1e1d;--muted:#b7c1be;--line:#353b38;--green:#72deaf;--blue:#93baff;--amber:#f3bf6d;--soft:#2b302e;--button:#157455}
+    }
+    *{box-sizing:border-box}
+    body{width:288px;margin:0;padding:15px;color:var(--fg);background:var(--bg);font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    header,footer{display:flex;gap:8px;align-items:center}
+    header{justify-content:space-between}
+    strong{font-size:14px;letter-spacing:-.2px}
+    #total,dt{color:var(--muted)}
+    dl{display:grid;grid-template-columns:repeat(4,1fr);margin:14px 0;padding:12px 0;border-block:1px solid var(--line);text-align:center}
+    dl div{display:flex;flex-direction:column-reverse}
+    dt{font-size:11px}
+    dd{margin:0;font-size:21px;font-weight:600;font-variant-numeric:tabular-nums}
+    #working{color:var(--blue)}#done{color:var(--green)}#check{color:var(--amber)}
+    dd.empty{color:var(--muted)!important;font-weight:400}
+    button{font:inherit;font-weight:550;padding:9px 6px;flex:1;border-radius:8px;border:0;color:inherit;background:var(--soft);cursor:pointer}
+    button:hover{filter:brightness(.93)}button:disabled{opacity:.55;cursor:default}
+    #overlay[aria-pressed=false]{color:white;background:var(--button)}
+    #review{width:100%;margin-bottom:10px;color:white;background:#087653;font-size:13px}
+    #note:not(:empty){display:block;margin-top:9px;color:var(--amber)}
+  </style>
+</head>
+<body>
+  <header><strong>Prompt &amp; Leave</strong><span id="total"></span></header>
+  <dl aria-label="Chat status on this device">
+    <div><dt>Working</dt><dd id="working">–</dd></div>
+    <div><dt>Waiting</dt><dd id="waiting">–</dd></div>
+    <div><dt>Done</dt><dd id="done">–</dd></div>
+    <div><dt>Check</dt><dd id="check">–</dd></div>
+  </dl>
+  <button hidden id="review" aria-live="polite"></button>
+  <footer>
+    <button id="overlay" disabled>Show overlay</button>
+    <button id="manage" disabled>Open queue</button>
+  </footer>
+  <output id="note" role="status"></output>
+  <script src="summary.js"></script>
+</body>
+</html>
