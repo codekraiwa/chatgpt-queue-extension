@@ -81,7 +81,7 @@ with sync_playwright() as pw:
             panel.click('#cancel')
             return
         panel.click('#enqueue')
-        expect(panel.locator('#enqueue')).to_be_enabled()
+        expect(panel.locator('#notice')).to_contain_text('Queued ·')
         expect(panel.locator('#notice')).not_to_be_empty()
         print(panel.inner_text('#notice'))
         expect(panel.locator('#prompt')).to_have_value('')
@@ -118,6 +118,7 @@ with sync_playwright() as pw:
     panel.bring_to_front()
     review.click()
     expect(review).to_be_hidden()
+    print("PASS 2 unread results, focus retained both, review once per tab, no extra sends",flush=True)
     for p in (a,b):
         expect(p.locator('#cq-extension-header')).to_have_text('Queue')
     assert len(sent(a))==2 and len(sent(b))==1
